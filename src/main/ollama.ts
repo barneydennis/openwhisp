@@ -193,12 +193,50 @@ export async function pullOllamaModel(
   }
 }
 
+export interface RewriteProgress {
+  preview: string;
+  charCount: number;
+  tokenCount: number;
+  progress: number;
+  done: boolean;
+}
+
 export async function rewriteWithOllama(
   baseUrl: string,
   modelName: string,
   systemPrompt: string,
   rawText: string,
+  onProgress?: (state: RewriteProgress) => void,
 ): Promise<string> {
+  const estimatedChars = Math.max(rawText.length, 80);
+  let aggregatedContent = '';
+  let tokenCount = 0;
+  let lastProgressEmitMs = 0;
+
+  const emitProgress = (force: boolean, done: boolean) => {
+    if (!onProgress) {
+      return;
+    }
+    const now = Date.now();
+    if (!force && !done && now - lastProgressEmitMs < 120) {
+      return;
+    }
+    lastProgressEmitMs = now;
+
+    const ratio = aggregatedContent.length / estimatedChars;
+    const progress = done
+      ? 100
+      : Math.min(95, Math.max(2, Math.round(ratio * 95)));
+
+    onProgress({
+      preview: aggregatedContent,
+      charCount: aggregatedContent.length,
+      tokenCount,
+      progress,
+      done,
+    });
+  };
+
   try {
     const response = await fetchWithTimeout(
       buildUrl(baseUrl, '/api/chat'),
@@ -209,7 +247,7 @@ export async function rewriteWithOllama(
         },
         body: JSON.stringify({
           model: modelName,
-          stream: false,
+          stream: true,
           keep_alive: '10m',
           options: {
             temperature: 0,
@@ -237,17 +275,57 @@ export async function rewriteWithOllama(
       OLLAMA_CHAT_TIMEOUT_MS,
     );
 
-    if (!response.ok) {
+    if (!response.ok || !response.body) {
       throw new Error('OpenWhisp could not reach Ollama for the rewrite pass.');
     }
 
-    const payload = (await response.json()) as {
-      message?: {
-        content?: string;
-      };
-    };
+    emitProgress(true, false);
 
-    return cleanRewriteOutput(payload.message?.content, rawText);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffered = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+
+      buffered += decoder.decode(value, { stream: true });
+      const lines = buffered.split('\n');
+      buffered = lines.pop() ?? '';
+
+      for (const line of lines) {
+        const trimmedLine = line.trim();
+        if (!trimmedLine) {
+          continue;
+        }
+
+        let payload: {
+          message?: { content?: string };
+          done?: boolean;
+        };
+
+        try {
+          payload = JSON.parse(trimmedLine);
+        } catch {
+          continue;
+        }
+
+        const chunk = payload.message?.content ?? '';
+        if (chunk) {
+          aggregatedContent += chunk;
+          tokenCount += 1;
+          emitProgress(false, Boolean(payload.done));
+        } else if (payload.done) {
+          emitProgress(true, true);
+        }
+      }
+    }
+
+    emitProgress(true, true);
+
+    return cleanRewriteOutput(aggregatedContent, rawText);
   } catch (error) {
     throw toOllamaError(baseUrl, error, OLLAMA_CHAT_TIMEOUT_MS);
   }

@@ -1,15 +1,32 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
-import { Home01Icon, PaintBrush01Icon, CubeIcon, Settings01Icon } from '@hugeicons/core-free-icons';
+import {
+  Analytics01Icon,
+  Clock01Icon,
+  CubeIcon,
+  Home01Icon,
+  PaintBrush01Icon,
+  Settings01Icon,
+} from '@hugeicons/core-free-icons';
 
 import { AudioRecorder } from './audio-recorder';
 import logoUrl from './logo.png';
-import type { AppStatus, BootstrapState, EnhancementLevel, FocusInfo, StyleMode } from '../shared/types';
+import type {
+  AppStatus,
+  BootstrapState,
+  EnhancementLevel,
+  FocusInfo,
+  PipelineMetrics,
+  PipelineOutcome,
+  SessionHistoryRecord,
+  StyleMode,
+  TriggerMode,
+} from '../shared/types';
 import { RECOMMENDED_TEXT_MODEL, RECOMMENDED_WHISPER_LABEL } from '../shared/recommendations';
 
 const OVERLAY_VIEW = window.location.hash === '#overlay';
 
-type Page = 'home' | 'style' | 'models' | 'preferences';
+type Page = 'home' | 'style' | 'models' | 'metrics' | 'history' | 'preferences';
 
 interface LevelOption {
   value: EnhancementLevel;
@@ -25,6 +42,30 @@ interface StyleOption {
   description: string;
   levels: Record<EnhancementLevel, { example: string }>;
 }
+
+interface TriggerOption {
+  value: TriggerMode;
+  label: string;
+  description: string;
+}
+
+const TRIGGER_OPTIONS: TriggerOption[] = [
+  {
+    value: 'right-cmd-double',
+    label: 'Double-tap right ⌘',
+    description: 'Double-tap the right Command key to start, again to stop.',
+  },
+  {
+    value: 'right-cmd-single',
+    label: 'Single-tap right ⌘',
+    description: 'Single-tap the right Command key to toggle dictation.',
+  },
+  {
+    value: 'fn',
+    label: 'Function (Globe) key',
+    description: 'Hold the Fn / Globe key to talk; release to stop.',
+  },
+];
 
 const LEVEL_OPTIONS: LevelOption[] = [
   { value: 'none', label: 'No filter', caption: 'Minimal touch — fix typos only.', detail: 'Corrects spelling and punctuation. Your exact words, cleaned up.', intensity: 1 },
@@ -91,7 +132,7 @@ export function App() {
   const [status, setStatus] = useState<AppStatus>({
     phase: 'idle',
     title: 'Ready',
-    detail: 'Hold Fn to dictate. Release Fn to paste.',
+    detail: 'Double-tap right ⌘ to start, again to stop.',
   });
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [audioLevel, setAudioLevel] = useState(0);
@@ -117,6 +158,16 @@ export function App() {
       ? window.openWhisp.onHotkey((e) => {
           if (e.type === 'down') void handleHotkeyDown();
           if (e.type === 'up') void handleHotkeyUp();
+          if (e.type === 'toggle') {
+            if (recordingRef.current) {
+              void handleHotkeyUp();
+            } else {
+              void handleHotkeyDown();
+            }
+          }
+          if (e.type === 'cancel') {
+            void handleHotkeyCancel();
+          }
         })
       : () => undefined;
     return () => { mounted = false; stopStatus(); stopHotkey(); };
@@ -191,8 +242,22 @@ export function App() {
     try {
       targetFocusRef.current = await window.openWhisp.captureFocusTarget();
       recordingRef.current = true;
-      await recorderRef.current?.start();
-      pushStatus({ phase: 'listening', title: 'Listening', detail: 'Speak while holding Fn.' });
+      await recorderRef.current?.start(current.settings.microphoneDeviceId);
+      if (current.settings.audioFeedback) {
+        window.openWhisp.playFeedback('start');
+      }
+      const micName = current.settings.microphoneDeviceLabel || 'system default';
+      const triggerHint =
+        current.settings.triggerMode === 'fn'
+          ? 'Release Fn to stop.'
+          : current.settings.triggerMode === 'right-cmd-single'
+            ? 'Tap right ⌘ again to stop.'
+            : 'Double-tap right ⌘ again to stop.';
+      pushStatus({
+        phase: 'listening',
+        title: 'Listening',
+        detail: `${triggerHint} (${micName})`,
+      });
     } catch (error) {
       recordingRef.current = false;
       pushStatus({ phase: 'error', title: 'Microphone error', detail: error instanceof Error ? error.message : 'Microphone could not start.' });
@@ -204,9 +269,16 @@ export function App() {
     recordingRef.current = false;
     processingRef.current = true;
     try {
-      const wavBase64 = await recorderRef.current?.stop();
-      if (!wavBase64) throw new Error('No recording was captured.');
-      const result = await window.openWhisp.processAudio({ wavBase64, targetFocus: targetFocusRef.current ?? undefined });
+      const stopped = await recorderRef.current?.stop();
+      if (!stopped) throw new Error('No recording was captured.');
+      if (bootstrapRef.current?.settings.audioFeedback) {
+        window.openWhisp.playFeedback('stop');
+      }
+      const result = await window.openWhisp.processAudio({
+        wavBase64: stopped.wavBase64,
+        recordingMs: stopped.durationMs,
+        targetFocus: targetFocusRef.current ?? undefined,
+      });
       pushStatus({
         phase: 'done',
         title: result.pasted ? 'Pasted' : 'Copied',
@@ -222,7 +294,26 @@ export function App() {
     }
   };
 
-  if (OVERLAY_VIEW) return <OverlayBar status={status} audioLevel={audioLevel} />;
+  const handleHotkeyCancel = async () => {
+    if (!recordingRef.current || processingRef.current) return;
+    recordingRef.current = false;
+    try {
+      await recorderRef.current?.cancel();
+    } catch {
+      // ignore cancellation errors
+    }
+    if (bootstrapRef.current?.settings.audioFeedback) {
+      window.openWhisp.playFeedback('stop');
+    }
+    targetFocusRef.current = null;
+    pushStatus({
+      phase: 'idle',
+      title: 'Cancelled',
+      detail: 'Dictation cancelled — nothing was transcribed.',
+    });
+  };
+
+  if (OVERLAY_VIEW) return <OverlayBar status={status} audioLevel={audioLevel} triggerMode={bootstrap?.settings.triggerMode ?? 'right-cmd-double'} />;
   if (!bootstrap) {
     return <main className="app-shell loading-shell"><div className="loading-spinner" /><span className="loading-text">Loading Openwhisp</span></main>;
   }
@@ -260,7 +351,7 @@ function SetupWizard({ bootstrap, busyAction, onAction, onRefresh, onComplete }:
       <div className="setup-body" key={step}>
         {step === 'welcome' && (
           <div className="setup-step setup-step-center">
-            <div className="fn-key"><span>fn</span></div>
+            <div className="fn-key fn-key-wide"><span>⌘ ⌘</span></div>
             <h1 className="setup-title serif">Welcome to Openwhisp</h1>
             <p className="setup-desc">Local dictation powered by Whisper and Ollama. Your voice stays on your machine.</p>
             <div className="setup-nav"><div /><button className="btn btn-primary" onClick={next}>Get Started</button></div>
@@ -273,7 +364,7 @@ function SetupWizard({ bootstrap, busyAction, onAction, onRefresh, onComplete }:
           <div className="setup-step setup-step-center">
             <div className="ready-icon"><CheckIcon size={32} /></div>
             <h1 className="setup-title serif">You're All Set</h1>
-            <p className="setup-desc">Hold Fn to dictate. Release it and Openwhisp handles the rest.</p>
+            <p className="setup-desc">Double-tap right ⌘ to start dictating, double-tap again to stop. Openwhisp handles the rest.</p>
             <div className="setup-nav"><button className="btn btn-ghost" onClick={back}>Back</button><button className="btn btn-primary" onClick={onComplete}>Start Dictating</button></div>
           </div>
         )}
@@ -348,7 +439,7 @@ function PermissionsStep({ bootstrap, busyAction, onAction, onNext, onBack }: { 
         </div>
         <div className="s-card-divider" />
         <div className="s-card-row">
-          <div className="s-card-info"><strong>System Access</strong><span>Fn key and auto-paste</span></div>
+          <div className="s-card-info"><strong>System Access</strong><span>Trigger key and auto-paste</span></div>
           {sysOk ? <span className="badge badge-ready"><CheckIcon size={12} /> Granted</span> : <button className="btn btn-sm btn-primary" disabled={busyAction === 'system'} onClick={() => void onAction('system', () => window.openWhisp.requestSystemAccess())}>{busyAction === 'system' ? 'Opening...' : 'Allow'}</button>}
         </div>
       </div>
@@ -387,6 +478,12 @@ function MainView({ bootstrap, status, busyAction, onAction }: {
           <button className={`nav-item${page === 'models' ? ' nav-item-active' : ''}`} onClick={() => setPage('models')}>
             <HugeiconsIcon icon={CubeIcon} size={18} strokeWidth={2} /> Models
           </button>
+          <button className={`nav-item${page === 'metrics' ? ' nav-item-active' : ''}`} onClick={() => setPage('metrics')}>
+            <HugeiconsIcon icon={Analytics01Icon} size={18} strokeWidth={2} /> Metrics
+          </button>
+          <button className={`nav-item${page === 'history' ? ' nav-item-active' : ''}`} onClick={() => setPage('history')}>
+            <HugeiconsIcon icon={Clock01Icon} size={18} strokeWidth={2} /> History
+          </button>
           <button className={`nav-item${page === 'preferences' ? ' nav-item-active' : ''}`} onClick={() => setPage('preferences')}>
             <HugeiconsIcon icon={Settings01Icon} size={18} strokeWidth={2} /> Preferences
           </button>
@@ -405,6 +502,8 @@ function MainView({ bootstrap, status, busyAction, onAction }: {
         {page === 'home' && <HomePage status={status} bootstrap={bootstrap} setPage={setPage} />}
         {page === 'style' && <StylePage bootstrap={bootstrap} onAction={onAction} />}
         {page === 'models' && <ModelsPage bootstrap={bootstrap} busyAction={busyAction} onAction={onAction} />}
+        {page === 'metrics' && <MetricsPage status={status} />}
+        {page === 'history' && <HistoryPage status={status} />}
         {page === 'preferences' && <PreferencesPage bootstrap={bootstrap} onAction={onAction} />}
       </main>
     </div>
@@ -416,6 +515,12 @@ function MainView({ bootstrap, status, busyAction, onAction }: {
 function HomePage({ status, bootstrap, setPage }: { status: AppStatus; bootstrap: BootstrapState; setPage: (p: Page) => void }) {
   const level = LEVEL_OPTIONS.find((l) => l.value === bootstrap.settings.enhancementLevel);
   const style = STYLE_OPTIONS.find((s) => s.value === bootstrap.settings.styleMode);
+  const bannerHeadline =
+    bootstrap.settings.triggerMode === 'fn'
+      ? 'Hold Fn. Speak. Release.'
+      : bootstrap.settings.triggerMode === 'right-cmd-single'
+        ? 'Tap right ⌘. Speak. Tap again.'
+        : 'Double-tap right ⌘. Speak. Double-tap again.';
   return (
     <div className="page">
       <div className="page-header">
@@ -424,7 +529,7 @@ function HomePage({ status, bootstrap, setPage }: { status: AppStatus; bootstrap
 
       <div className="banner">
         <div className="banner-content">
-          <h3 className="serif">Press Fn. Speak. Done.</h3>
+          <h3 className="serif">{bannerHeadline}</h3>
           <p>Your voice, transcribed and polished entirely on your Mac. No cloud. No latency.</p>
         </div>
         <div className="banner-visual" aria-hidden="true">
@@ -442,6 +547,7 @@ function HomePage({ status, bootstrap, setPage }: { status: AppStatus; bootstrap
               <span>{status.detail}</span>
             </div>
           </div>
+          <ProgressBar phase={status.phase} progress={status.progress} />
           {status.preview && <pre className="status-preview">{status.preview}</pre>}
         </div>
 
@@ -457,6 +563,10 @@ function HomePage({ status, bootstrap, setPage }: { status: AppStatus; bootstrap
           <button className="stat-card" onClick={() => setPage('models')}>
             <span className={`stat-value ${bootstrap.ollamaReachable ? 'stat-ok' : 'stat-off'}`}>{bootstrap.ollamaReachable ? 'Online' : 'Offline'}</span>
             <span className="stat-label">Ollama</span>
+          </button>
+          <button className="stat-card" onClick={() => setPage('preferences')} title={bootstrap.settings.microphoneDeviceLabel || 'System default microphone'}>
+            <span className="stat-value stat-value-sm">{bootstrap.settings.microphoneDeviceLabel || 'Default'}</span>
+            <span className="stat-label">Microphone</span>
           </button>
         </div>
       </div>
@@ -597,9 +707,39 @@ function PreferencesPage({ bootstrap, onAction }: { bootstrap: BootstrapState; o
         <p className="page-desc">Customize how Openwhisp works.</p>
       </div>
 
+      <MicrophoneCard bootstrap={bootstrap} onAction={onAction} micOk={micOk} />
+
+      <div className="card">
+        <div className="card-head"><h3>Trigger</h3></div>
+        <p className="card-hint">Choose how you start and stop dictation.</p>
+        <div className="trigger-options">
+          {TRIGGER_OPTIONS.map((option) => {
+            const active = bootstrap.settings.triggerMode === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                className={`trigger-option${active ? ' trigger-option-active' : ''}`}
+                onClick={() => void onAction('settings', () => window.openWhisp.updateSettings({ triggerMode: option.value }))}
+                aria-pressed={active}
+              >
+                <div className="trigger-option-radio" aria-hidden="true">
+                  <span className={`trigger-option-dot${active ? ' trigger-option-dot-on' : ''}`} />
+                </div>
+                <div className="trigger-option-info">
+                  <strong>{option.label}</strong>
+                  <span>{option.description}</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <div className="card">
         <div className="card-head"><h3>Behavior</h3></div>
         <ToggleRow title="Auto-paste" description="Paste into the active app after rewriting" checked={bootstrap.settings.autoPaste} onChange={(v) => void onAction('settings', () => window.openWhisp.updateSettings({ autoPaste: v }))} />
+        <ToggleRow title="Audio feedback" description="Play a system sound when dictation starts and stops" checked={bootstrap.settings.audioFeedback} onChange={(v) => void onAction('settings', () => window.openWhisp.updateSettings({ audioFeedback: v }))} />
         <ToggleRow title="Show overlay" description="Show the dictation badge on screen" checked={bootstrap.settings.showOverlay} onChange={(v) => void onAction('settings', () => window.openWhisp.updateSettings({ showOverlay: v }))} />
         <ToggleRow title="Launch at login" description="Start Openwhisp when you log in" checked={bootstrap.settings.launchAtLogin} onChange={(v) => void onAction('settings', () => window.openWhisp.updateSettings({ launchAtLogin: v }))} />
       </div>
@@ -646,6 +786,170 @@ function PreferencesPage({ bootstrap, onAction }: { bootstrap: BootstrapState; o
   );
 }
 
+/* ── Microphone Card ─────────────────────────── */
+
+interface InputDevice {
+  deviceId: string;
+  label: string;
+}
+
+function MicrophoneCard({
+  bootstrap,
+  onAction,
+  micOk,
+}: {
+  bootstrap: BootstrapState;
+  onAction: (l: string, a: () => Promise<BootstrapState>) => Promise<void>;
+  micOk: boolean;
+}) {
+  const [devices, setDevices] = useState<InputDevice[]>([]);
+  const [activeLabel, setActiveLabel] = useState<string>('');
+  const [error, setError] = useState<string | null>(null);
+
+  const selectedId = bootstrap.settings.microphoneDeviceId;
+
+  const refresh = async (): Promise<void> => {
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      const inputs: InputDevice[] = all
+        .filter((d) => d.kind === 'audioinput')
+        .map((d, i) => ({
+          deviceId: d.deviceId,
+          label: d.label || `Microphone ${i + 1}`,
+        }));
+      setDevices(inputs);
+      setError(null);
+
+      const probe = await navigator.mediaDevices
+        .getUserMedia({
+          audio: selectedId ? { deviceId: { exact: selectedId } } : true,
+        })
+        .catch(() => null);
+
+      if (probe) {
+        const track = probe.getAudioTracks()[0];
+        const probeLabel = track?.label ?? '';
+        setActiveLabel(probeLabel);
+        track?.stop();
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not list microphones.');
+    }
+  };
+
+  useEffect(() => {
+    void refresh();
+    const handler = () => void refresh();
+    navigator.mediaDevices.addEventListener('devicechange', handler);
+    return () => navigator.mediaDevices.removeEventListener('devicechange', handler);
+  }, [selectedId]);
+
+  const onSelect = (deviceId: string) => {
+    const match = devices.find((d) => d.deviceId === deviceId);
+    void onAction('microphone', () =>
+      window.openWhisp.updateSettings({
+        microphoneDeviceId: deviceId,
+        microphoneDeviceLabel: match?.label ?? '',
+      }),
+    );
+  };
+
+  const effectiveLabel = (() => {
+    if (!micOk) return 'Grant microphone permission to choose a device.';
+    if (selectedId) {
+      const match = devices.find((d) => d.deviceId === selectedId);
+      if (match) return `Currently: ${match.label}`;
+      return 'Currently: (saved device not detected — falling back to system default)';
+    }
+    if (activeLabel) return `Currently: ${activeLabel} (system default)`;
+    return 'Currently: system default';
+  })();
+
+  return (
+    <div className="card">
+      <div className="card-head">
+        <h3>Microphone</h3>
+        <button
+          className="btn btn-link"
+          onClick={() => void refresh()}
+          disabled={!micOk}
+        >
+          Refresh
+        </button>
+      </div>
+
+      <div className="toggle-row">
+        <div className="toggle-info">
+          <strong>Input device</strong>
+          <span>{effectiveLabel}</span>
+        </div>
+        <select
+          className="select"
+          value={selectedId}
+          onChange={(e) => onSelect(e.target.value)}
+          disabled={!micOk || devices.length === 0}
+        >
+          <option value="">System default</option>
+          {devices.map((d) => (
+            <option key={d.deviceId} value={d.deviceId}>
+              {d.label}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {error && (
+        <p className="setup-hint" style={{ color: 'var(--red, #c33)' }}>
+          {error}
+        </p>
+      )}
+      {!micOk && (
+        <p className="setup-hint">
+          Grant Microphone permission first — labels show as “Microphone 1, 2…” until access is allowed.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/* ── Progress Bar ─────────────────────────────── */
+
+function ProgressBar({
+  phase,
+  progress,
+  variant = 'default',
+}: {
+  phase: AppStatus['phase'];
+  progress: number | undefined;
+  variant?: 'default' | 'overlay';
+}) {
+  const isWorking =
+    phase === 'transcribing' || phase === 'rewriting' || phase === 'pasting';
+
+  if (!isWorking && phase !== 'done') {
+    return null;
+  }
+
+  const hasNumeric = typeof progress === 'number';
+  const value = hasNumeric ? Math.max(0, Math.min(100, progress)) : 0;
+  const showLabel = hasNumeric && phase === 'rewriting' && variant === 'default';
+
+  return (
+    <div
+      className={`progress-wrap${variant === 'overlay' ? ' progress-wrap-overlay' : ''}`}
+      aria-label={`${phase} progress`}
+    >
+      <div className="progress-track">
+        <div
+          className={`progress-bar progress-bar-${phase}${hasNumeric ? '' : ' progress-indeterminate'}`}
+          style={hasNumeric ? { width: `${value}%` } : undefined}
+        />
+      </div>
+      {showLabel && <span className="progress-label">{value}%</span>}
+    </div>
+  );
+}
+
 /* ── Toggle Row ───────────────────────────────── */
 
 function ToggleRow({ title, description, checked, onChange }: { title: string; description: string; checked: boolean; onChange: (v: boolean) => void }) {
@@ -658,21 +962,419 @@ function ToggleRow({ title, description, checked, onChange }: { title: string; d
 }
 
 /* ────────────────────────────────────────────────
+   Metrics Page
+   ──────────────────────────────────────────────── */
+
+const OUTCOME_LABELS: Record<PipelineOutcome, string> = {
+  completed: 'Completed',
+  'no-speech': 'No speech',
+  'rewrite-fallback': 'Rewrite fallback',
+  error: 'Error',
+};
+
+const OUTCOME_TONES: Record<PipelineOutcome, string> = {
+  completed: 'tone-success',
+  'no-speech': 'tone-muted',
+  'rewrite-fallback': 'tone-warn',
+  error: 'tone-danger',
+};
+
+function formatMs(value: number | undefined): string {
+  if (typeof value !== 'number' || Number.isNaN(value)) return '—';
+  if (value >= 10_000) return `${(value / 1000).toFixed(1)}s`;
+  if (value >= 1_000) return `${(value / 1000).toFixed(2)}s`;
+  return `${Math.round(value)}ms`;
+}
+
+function average(values: number[]): number {
+  if (values.length === 0) return 0;
+  return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+interface MetricsSummary {
+  total: number;
+  pasted: number;
+  avgTotalMs: number;
+  avgStageMs: {
+    recording: number;
+    transcribe: number;
+    rewrite: number;
+    paste: number;
+  };
+  outcomes: Array<{ outcome: PipelineOutcome; count: number }>;
+}
+
+function summarizeMetrics(records: PipelineMetrics[]): MetricsSummary {
+  const recording: number[] = [];
+  const transcribe: number[] = [];
+  const rewrite: number[] = [];
+  const paste: number[] = [];
+  const total: number[] = [];
+  const outcomes = new Map<PipelineOutcome, number>();
+  let pasted = 0;
+
+  for (const record of records) {
+    if (typeof record.recordingMs === 'number') recording.push(record.recordingMs);
+    if (typeof record.transcribeMs === 'number') transcribe.push(record.transcribeMs);
+    if (typeof record.rewriteMs === 'number') rewrite.push(record.rewriteMs);
+    if (typeof record.pasteMs === 'number') paste.push(record.pasteMs);
+    if (typeof record.totalMs === 'number') total.push(record.totalMs);
+    if (record.pasted) pasted += 1;
+    outcomes.set(record.outcome, (outcomes.get(record.outcome) ?? 0) + 1);
+  }
+
+  const orderedOutcomes: PipelineOutcome[] = [
+    'completed',
+    'rewrite-fallback',
+    'no-speech',
+    'error',
+  ];
+
+  return {
+    total: records.length,
+    pasted,
+    avgTotalMs: average(total),
+    avgStageMs: {
+      recording: average(recording),
+      transcribe: average(transcribe),
+      rewrite: average(rewrite),
+      paste: average(paste),
+    },
+    outcomes: orderedOutcomes
+      .map((outcome) => ({ outcome, count: outcomes.get(outcome) ?? 0 }))
+      .filter((entry) => entry.count > 0),
+  };
+}
+
+function MetricsPage({ status }: { status: AppStatus }) {
+  const [metrics, setMetrics] = useState<PipelineMetrics[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    setError(null);
+    window.openWhisp
+      .listMetrics()
+      .then((records) => {
+        if (mounted) setMetrics(records);
+      })
+      .catch((cause: unknown) => {
+        if (mounted) {
+          setError(cause instanceof Error ? cause.message : 'Could not read metrics.');
+          setMetrics([]);
+        }
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [status.phase === 'idle']);
+
+  const summary = useMemo(() => summarizeMetrics(metrics ?? []), [metrics]);
+  const stageMax = Math.max(
+    summary.avgStageMs.recording,
+    summary.avgStageMs.transcribe,
+    summary.avgStageMs.rewrite,
+    summary.avgStageMs.paste,
+    1,
+  );
+
+  return (
+    <div className="page">
+      <div className="page-header">
+        <h2 className="page-title serif">Metrics</h2>
+        <p className="page-desc">A live view of pipeline performance, aggregated across recent sessions.</p>
+      </div>
+
+      {metrics === null && !error && (
+        <div className="card"><span className="empty-state">Loading metrics…</span></div>
+      )}
+
+      {error && (
+        <div className="card"><span className="empty-state">{error}</span></div>
+      )}
+
+      {metrics !== null && summary.total === 0 && !error && (
+        <div className="card">
+          <span className="empty-state">
+            No metrics yet. Run a dictation session and your timings will appear here.
+          </span>
+        </div>
+      )}
+
+      {summary.total > 0 && (
+        <>
+          <div className="metrics-summary">
+            <div className="metric-tile">
+              <span className="metric-tile-label">Sessions</span>
+              <span className="metric-tile-value">{summary.total}</span>
+            </div>
+            <div className="metric-tile">
+              <span className="metric-tile-label">Pasted</span>
+              <span className="metric-tile-value">{summary.pasted}</span>
+            </div>
+            <div className="metric-tile">
+              <span className="metric-tile-label">Avg total</span>
+              <span className="metric-tile-value">{formatMs(summary.avgTotalMs)}</span>
+            </div>
+            <div className="metric-tile">
+              <span className="metric-tile-label">Paste rate</span>
+              <span className="metric-tile-value">
+                {summary.total === 0
+                  ? '—'
+                  : `${Math.round((summary.pasted / summary.total) * 100)}%`}
+              </span>
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-head"><h3>Average stage duration</h3></div>
+            <div className="metric-bars">
+              {(
+                [
+                  ['Recording', summary.avgStageMs.recording],
+                  ['Transcribe', summary.avgStageMs.transcribe],
+                  ['Rewrite', summary.avgStageMs.rewrite],
+                  ['Paste', summary.avgStageMs.paste],
+                ] as Array<[string, number]>
+              ).map(([label, value]) => (
+                <div className="metric-bar-row" key={label}>
+                  <span className="metric-bar-label">{label}</span>
+                  <div className="metric-bar-track">
+                    <div
+                      className="metric-bar-fill"
+                      style={{ width: `${Math.max(2, (value / stageMax) * 100)}%` }}
+                    />
+                  </div>
+                  <span className="metric-bar-value">{formatMs(value)}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-head"><h3>Outcomes</h3></div>
+            <div className="metric-outcomes">
+              {summary.outcomes.map((entry) => (
+                <div className="metric-outcome" key={entry.outcome}>
+                  <span className={`metric-outcome-dot ${OUTCOME_TONES[entry.outcome]}`} />
+                  <span className="metric-outcome-label">{OUTCOME_LABELS[entry.outcome]}</span>
+                  <span className="metric-outcome-count">{entry.count}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-head"><h3>Recent sessions</h3></div>
+            <table className="metrics-table">
+              <thead>
+                <tr>
+                  <th>When</th>
+                  <th>Total</th>
+                  <th>Transcribe</th>
+                  <th>Rewrite</th>
+                  <th>Outcome</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(metrics ?? []).slice(0, 12).map((record) => (
+                  <tr key={`${record.timestamp}-${record.totalMs}`}>
+                    <td>{new Date(record.timestamp).toLocaleString()}</td>
+                    <td>{formatMs(record.totalMs)}</td>
+                    <td>{formatMs(record.transcribeMs)}</td>
+                    <td>{formatMs(record.rewriteMs)}</td>
+                    <td>
+                      <span className={`metric-outcome-pill ${OUTCOME_TONES[record.outcome]}`}>
+                        {OUTCOME_LABELS[record.outcome]}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ────────────────────────────────────────────────
+   History Page
+   ──────────────────────────────────────────────── */
+
+function formatDateGroup(timestamp: string): string {
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return 'Unknown';
+
+  const today = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+  const sameDay = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate();
+
+  if (sameDay(date, today)) return 'Today';
+  if (sameDay(date, yesterday)) return 'Yesterday';
+  return date.toLocaleDateString(undefined, {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    year: today.getFullYear() === date.getFullYear() ? undefined : 'numeric',
+  });
+}
+
+function groupHistoryByDate(records: SessionHistoryRecord[]): Array<{
+  label: string;
+  records: SessionHistoryRecord[];
+}> {
+  const groups = new Map<string, { label: string; records: SessionHistoryRecord[] }>();
+  for (const record of records) {
+    const dayKey = record.timestamp.slice(0, 10);
+    const existing = groups.get(dayKey);
+    if (existing) {
+      existing.records.push(record);
+    } else {
+      groups.set(dayKey, { label: formatDateGroup(record.timestamp), records: [record] });
+    }
+  }
+  return Array.from(groups.entries())
+    .sort(([left], [right]) => right.localeCompare(left))
+    .map(([, value]) => value);
+}
+
+function HistoryPage({ status }: { status: AppStatus }) {
+  const [records, setRecords] = useState<SessionHistoryRecord[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    setError(null);
+    window.openWhisp
+      .listHistory()
+      .then((entries) => {
+        if (mounted) setRecords(entries);
+      })
+      .catch((cause: unknown) => {
+        if (mounted) {
+          setError(cause instanceof Error ? cause.message : 'Could not read history.');
+          setRecords([]);
+        }
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [status.phase === 'idle']);
+
+  const groups = useMemo(() => groupHistoryByDate(records ?? []), [records]);
+
+  return (
+    <div className="page">
+      <div className="page-header">
+        <h2 className="page-title serif">History</h2>
+        <p className="page-desc">Every dictation session, grouped by day. The original transcript and the polished output are kept together.</p>
+      </div>
+
+      {records === null && !error && (
+        <div className="card"><span className="empty-state">Loading history…</span></div>
+      )}
+
+      {error && (
+        <div className="card"><span className="empty-state">{error}</span></div>
+      )}
+
+      {records !== null && records.length === 0 && !error && (
+        <div className="card">
+          <span className="empty-state">
+            No sessions recorded yet. Dictation results will land here automatically.
+          </span>
+        </div>
+      )}
+
+      {groups.map((group) => (
+        <section key={group.label} className="history-group">
+          <header className="history-group-head">
+            <h3 className="serif">{group.label}</h3>
+            <span className="history-group-count">{group.records.length} session{group.records.length === 1 ? '' : 's'}</span>
+          </header>
+          <div className="history-list">
+            {group.records.map((record) => {
+              const expanded = expandedId === record.id;
+              const time = new Date(record.timestamp).toLocaleTimeString(undefined, {
+                hour: '2-digit',
+                minute: '2-digit',
+              });
+              return (
+                <button
+                  key={record.id}
+                  type="button"
+                  className={`history-card${expanded ? ' history-card-open' : ''}`}
+                  onClick={() => setExpandedId(expanded ? null : record.id)}
+                  aria-expanded={expanded}
+                >
+                  <div className="history-card-head">
+                    <span className="history-time">{time}</span>
+                    <span className={`metric-outcome-pill ${OUTCOME_TONES[record.outcome]}`}>
+                      {OUTCOME_LABELS[record.outcome]}
+                    </span>
+                    {record.pasted && <span className="history-tag">Pasted</span>}
+                    {record.targetApp && <span className="history-tag history-tag-muted">{record.targetApp}</span>}
+                    <span className="history-elapsed">{formatMs(record.totalMs)}</span>
+                  </div>
+                  <p className="history-preview">{record.finalText || record.rawText || '(no text)'}</p>
+                  {expanded && (
+                    <div className="history-detail">
+                      <div className="history-detail-block">
+                        <span className="history-detail-label">Original</span>
+                        <pre className="history-detail-text">{record.rawText || '(empty)'}</pre>
+                      </div>
+                      <div className="history-detail-block">
+                        <span className="history-detail-label">Output</span>
+                        <pre className="history-detail-text">{record.finalText || '(empty)'}</pre>
+                      </div>
+                      {record.errorMessage && (
+                        <p className="history-error">{record.errorMessage}</p>
+                      )}
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+/* ────────────────────────────────────────────────
    Overlay Bar
    ──────────────────────────────────────────────── */
 
-function OverlayBar({ status, audioLevel }: { status: AppStatus; audioLevel: number }) {
+function OverlayBar({ status, audioLevel, triggerMode }: { status: AppStatus; audioLevel: number; triggerMode: TriggerMode }) {
   const isIdle = status.phase === 'idle';
   const isListening = status.phase === 'listening';
   const isProcessing = status.phase === 'transcribing' || status.phase === 'rewriting' || status.phase === 'pasting';
   const isDone = status.phase === 'done';
   const isActive = !isIdle;
+  const showProgress = isProcessing || isDone;
+  const idleHint =
+    triggerMode === 'fn'
+      ? 'Hold Fn to dictate'
+      : triggerMode === 'right-cmd-single'
+        ? 'Tap right ⌘ to dictate'
+        : 'Double-tap right ⌘ to dictate';
 
   return (
     <div className="overlay-shell">
-      <div className={`overlay-bar${isActive ? ' overlay-bar-active' : ''}${isProcessing ? ' overlay-processing' : ''}${isDone ? ' overlay-done' : ''}`}>
-        <AudioGrid level={audioLevel} listening={isListening} processing={isProcessing} />
-        <span className="overlay-label">{isIdle ? 'Press Fn to dictate' : status.title}</span>
+      <div className={`overlay-bar${isActive ? ' overlay-bar-active' : ''}${isProcessing ? ' overlay-processing' : ''}${isDone ? ' overlay-done' : ''}${showProgress ? ' overlay-bar-progress' : ''}`}>
+        <div className="overlay-bar-main">
+          <AudioGrid level={audioLevel} listening={isListening} processing={isProcessing} />
+          <span className="overlay-label">{isIdle ? idleHint : status.title}</span>
+        </div>
+        <ProgressBar phase={status.phase} progress={status.progress} variant="overlay" />
       </div>
     </div>
   );

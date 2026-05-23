@@ -73,40 +73,57 @@ function encodeWave(audio: Float32Array, sampleRate: number): string {
   return btoa(binary);
 }
 
+export interface StoppedRecording {
+  wavBase64: string;
+  durationMs: number;
+}
+
 export class AudioRecorder {
   onLevel: ((level: number) => void) | null = null;
 
   private stream: MediaStream | null = null;
+  private streamDeviceId = '';
   private audioContext: AudioContext | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
   private processor: ScriptProcessorNode | null = null;
   private silenceNode: GainNode | null = null;
   private chunks: Float32Array[] = [];
   private inputSampleRate = 48_000;
+  private startedAt = 0;
 
-  private async ensureStream(): Promise<MediaStream> {
-    if (this.stream) {
+  private async ensureStream(deviceId: string): Promise<MediaStream> {
+    if (this.stream && this.streamDeviceId === deviceId) {
       return this.stream;
     }
 
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
+    if (this.stream) {
+      this.stream.getTracks().forEach((track) => track.stop());
+      this.stream = null;
+    }
+
+    const audioConstraints: MediaTrackConstraints = {
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    };
+
+    if (deviceId) {
+      audioConstraints.deviceId = { exact: deviceId };
+    }
+
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+    this.streamDeviceId = deviceId;
 
     return this.stream;
   }
 
-  async start(): Promise<void> {
+  async start(deviceId = ''): Promise<void> {
     if (this.audioContext) {
       return;
     }
 
-    const stream = await this.ensureStream();
+    const stream = await this.ensureStream(deviceId);
     this.audioContext = new AudioContext();
     this.inputSampleRate = this.audioContext.sampleRate;
     this.source = this.audioContext.createMediaStreamSource(stream);
@@ -132,12 +149,15 @@ export class AudioRecorder {
     this.processor.connect(this.silenceNode);
     this.silenceNode.connect(this.audioContext.destination);
     await this.audioContext.resume();
+    this.startedAt = performance.now();
   }
 
-  async stop(): Promise<string> {
+  async stop(): Promise<StoppedRecording> {
     if (!this.audioContext || !this.processor || !this.source || !this.silenceNode) {
       throw new Error('The recorder is not running.');
     }
+
+    const durationMs = Math.max(0, Math.round(performance.now() - this.startedAt));
 
     this.processor.disconnect();
     this.source.disconnect();
@@ -159,6 +179,39 @@ export class AudioRecorder {
     }
 
     const resampled = resample(merged, this.inputSampleRate, 16_000);
-    return encodeWave(resampled, 16_000);
+    return {
+      wavBase64: encodeWave(resampled, 16_000),
+      durationMs,
+    };
+  }
+
+  async cancel(): Promise<void> {
+    if (!this.audioContext) {
+      this.chunks = [];
+      return;
+    }
+
+    this.processor?.disconnect();
+    this.source?.disconnect();
+    this.silenceNode?.disconnect();
+    if (this.processor) {
+      this.processor.onaudioprocess = null;
+    }
+
+    try {
+      await this.audioContext.close();
+    } catch {
+      // ignore close errors
+    }
+
+    this.audioContext = null;
+    this.processor = null;
+    this.source = null;
+    this.silenceNode = null;
+    this.chunks = [];
+  }
+
+  isActive(): boolean {
+    return this.audioContext !== null;
   }
 }

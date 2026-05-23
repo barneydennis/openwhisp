@@ -2,10 +2,13 @@
 
 import type {
   AppStatus,
+  AudioFeedbackKind,
   BootstrapState,
   DictationRequest,
   FocusInfo,
   HotkeyEvent,
+  PipelineMetrics,
+  SessionHistoryRecord,
   UpdateSettingsInput,
 } from '../shared/types';
 
@@ -27,10 +30,13 @@ declare global {
         pasted: boolean;
       }>;
       pushStatus: (status: AppStatus) => void;
+      playFeedback: (kind: AudioFeedbackKind) => void;
       showMainWindow: () => Promise<void>;
       hideMainWindow: () => Promise<void>;
       openExternal: (targetUrl: string) => Promise<void>;
       revealStorage: () => Promise<void>;
+      listMetrics: () => Promise<PipelineMetrics[]>;
+      listHistory: () => Promise<SessionHistoryRecord[]>;
       onStatus: (listener: (status: AppStatus) => void) => () => void;
       onHotkey: (listener: (event: HotkeyEvent) => void) => () => void;
     };

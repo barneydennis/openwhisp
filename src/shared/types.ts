@@ -1,6 +1,8 @@
 export type EnhancementLevel = 'none' | 'soft' | 'medium' | 'high';
 export type StyleMode = 'conversation' | 'vibe-coding';
 
+export type TriggerMode = 'fn' | 'right-cmd-double' | 'right-cmd-single';
+
 export type OverlayPhase =
   | 'idle'
   | 'listening'
@@ -22,6 +24,10 @@ export interface AppSettings {
   showOverlay: boolean;
   launchAtLogin: boolean;
   setupComplete: boolean;
+  microphoneDeviceId: string;
+  microphoneDeviceLabel: string;
+  triggerMode: TriggerMode;
+  audioFeedback: boolean;
 }
 
 export interface PermissionsState {
@@ -51,6 +57,7 @@ export interface AppStatus {
   detail: string;
   preview?: string;
   rawText?: string;
+  progress?: number;
 }
 
 export interface BootstrapState {
@@ -74,10 +81,52 @@ export interface ProcessAudioResult {
 export interface DictationRequest {
   wavBase64: string;
   targetFocus?: FocusInfo;
+  recordingMs?: number;
 }
 
 export interface HotkeyEvent {
-  type: 'down' | 'up';
+  type: 'down' | 'up' | 'toggle' | 'cancel';
+}
+
+export type AudioFeedbackKind = 'start' | 'stop';
+
+export type PipelineOutcome =
+  | 'completed'
+  | 'no-speech'
+  | 'rewrite-fallback'
+  | 'error';
+
+export interface PipelineMetrics {
+  timestamp: string;
+  recordingMs?: number;
+  transcribeMs?: number;
+  rewriteMs?: number;
+  pasteMs?: number;
+  totalMs: number;
+  rawTextChars: number;
+  finalTextChars: number;
+  pasted: boolean;
+  usedRewriteFallback: boolean;
+  textModel: string;
+  whisperModel: string;
+  outcome: PipelineOutcome;
+  errorMessage?: string;
+}
+
+export interface SessionHistoryRecord {
+  id: string;
+  timestamp: string;
+  rawText: string;
+  finalText: string;
+  pasted: boolean;
+  outcome: PipelineOutcome;
+  totalMs: number;
+  styleMode: StyleMode;
+  enhancementLevel: EnhancementLevel;
+  textModel: string;
+  whisperModel: string;
+  targetApp?: string;
+  errorMessage?: string;
 }
 
 export interface UpdateSettingsInput {
@@ -90,4 +139,8 @@ export interface UpdateSettingsInput {
   showOverlay?: boolean;
   launchAtLogin?: boolean;
   setupComplete?: boolean;
+  microphoneDeviceId?: string;
+  microphoneDeviceLabel?: string;
+  triggerMode?: TriggerMode;
+  audioFeedback?: boolean;
 }

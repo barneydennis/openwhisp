@@ -10,6 +10,7 @@ import {
   isFnListenerRunning,
   startFnListener,
   stopFnListener,
+  waitForFnListenerToStop,
 } from './native-helper';
 import { getPermissionState } from './permissions';
 import { loadSettings } from './settings';
@@ -141,21 +142,27 @@ async function ensureHotkeyListener(): Promise<void> {
   }
 
   await startFnListener(
+    settings.triggerMode,
     (event) => {
       broadcast('hotkey:event', event);
 
-      if (event.type === 'down') {
+      if (event.type === 'down' || event.type === 'toggle') {
         void showOverlay();
       }
     },
     (message) => {
       setStatus({
         phase: 'error',
-        title: 'Fn key unavailable',
+        title: 'Trigger key unavailable',
         detail: message,
       });
     },
   );
+}
+
+async function restartHotkeyListener(): Promise<void> {
+  await waitForFnListenerToStop();
+  await ensureHotkeyListener();
 }
 
 async function createWindows(): Promise<void> {
@@ -199,6 +206,7 @@ async function bootstrap(): Promise<void> {
     showMainWindow,
     hideMainWindow,
     ensureHotkeyListener,
+    restartHotkeyListener,
   });
 
   await createWindows();

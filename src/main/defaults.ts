@@ -34,5 +34,9 @@ export function createDefaultSettings(): AppSettings {
     showOverlay: false,
     launchAtLogin: false,
     setupComplete: false,
+    microphoneDeviceId: '',
+    microphoneDeviceLabel: '',
+    triggerMode: 'right-cmd-double',
+    audioFeedback: true,
   };
 }

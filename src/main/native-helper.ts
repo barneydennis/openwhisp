@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 import { app } from 'electron';
 
-import type { FocusInfo, HotkeyEvent, PermissionsState } from '../shared/types';
+import type { FocusInfo, HotkeyEvent, PermissionsState, TriggerMode } from '../shared/types';
 import { pathExists } from './storage';
 
 const projectRoot = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
@@ -130,6 +130,7 @@ export async function triggerPaste(targetFocus?: FocusInfo): Promise<boolean> {
 }
 
 export async function startFnListener(
+  triggerMode: TriggerMode,
   onEvent: (event: HotkeyEvent) => void,
   onError?: (message: string) => void,
 ): Promise<boolean> {
@@ -138,7 +139,7 @@ export async function startFnListener(
     return helperReady;
   }
 
-  const child = spawn(getHelperBinaryPath(), ['listen'], {
+  const child = spawn(getHelperBinaryPath(), ['listen', triggerMode], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -161,8 +162,16 @@ export async function startFnListener(
         onEvent({ type: 'up' });
       }
 
+      if (message.type === 'toggle') {
+        onEvent({ type: 'toggle' });
+      }
+
+      if (message.type === 'cancel') {
+        onEvent({ type: 'cancel' });
+      }
+
       if (message.type === 'error') {
-        onError?.(message.message ?? 'The native helper could not watch the Fn key.');
+        onError?.(message.message ?? 'The native helper could not watch the trigger key.');
       }
     } catch {
       // Ignore malformed lines from the native helper.
@@ -189,6 +198,17 @@ export function isFnListenerRunning(): boolean {
 }
 
 export function stopFnListener(): void {
-  listenerProcess?.kill();
+  const child = listenerProcess;
+  listenerProcess = null;
+  child?.kill();
+}
+
+export async function waitForFnListenerToStop(): Promise<void> {
+  const child = listenerProcess;
+  if (!child) return;
+  await new Promise<void>((resolve) => {
+    child.once('close', () => resolve());
+    child.kill();
+  });
   listenerProcess = null;
 }

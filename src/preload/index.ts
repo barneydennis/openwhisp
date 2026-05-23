@@ -2,10 +2,13 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 import type {
   AppStatus,
+  AudioFeedbackKind,
   BootstrapState,
   DictationRequest,
   FocusInfo,
   HotkeyEvent,
+  PipelineMetrics,
+  SessionHistoryRecord,
   UpdateSettingsInput,
 } from '../shared/types';
 
@@ -32,10 +35,13 @@ const api = {
       pasted: boolean;
     }>,
   pushStatus: (status: AppStatus) => ipcRenderer.send('dictation:status', status),
+  playFeedback: (kind: AudioFeedbackKind) => ipcRenderer.send('audio:playFeedback', kind),
   showMainWindow: () => ipcRenderer.invoke('system:showMainWindow'),
   hideMainWindow: () => ipcRenderer.invoke('system:hideMainWindow'),
   openExternal: (targetUrl: string) => ipcRenderer.invoke('system:openExternal', targetUrl),
   revealStorage: () => ipcRenderer.invoke('system:revealStorage'),
+  listMetrics: () => ipcRenderer.invoke('metrics:list') as Promise<PipelineMetrics[]>,
+  listHistory: () => ipcRenderer.invoke('history:list') as Promise<SessionHistoryRecord[]>,
   onStatus: (listener: (status: AppStatus) => void) => {
     const wrapped = (_event: Electron.IpcRendererEvent, status: AppStatus) => listener(status);
     ipcRenderer.on('app:status', wrapped);
