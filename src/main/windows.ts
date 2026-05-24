@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 
 import { BrowserWindow, screen } from 'electron';
 
-import { isMac } from './platform';
+import { isMac, isLinux } from './platform';
 
 const preloadPath = fileURLToPath(new URL('../preload/index.cjs', import.meta.url));
 const rendererFilePath = fileURLToPath(new URL('../renderer/index.html', import.meta.url));
@@ -85,6 +85,11 @@ export async function createOverlayWindow(): Promise<BrowserWindow> {
     hasShadow: false,
     alwaysOnTop: true,
     backgroundColor: '#00000000',
+    ...(isLinux()
+      ? {
+          type: 'notification' as const,
+        }
+      : {}),
     webPreferences: {
       preload: preloadPath,
       contextIsolation: true,

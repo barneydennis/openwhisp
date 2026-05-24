@@ -50,6 +50,7 @@ class FocusState:
     appName: Optional[str]
     bundleIdentifier: Optional[str]
     processIdentifier: Optional[int]
+    atspiFocusPath: Optional[str]
 
 
 @dataclass
@@ -340,6 +341,7 @@ def current_focus() -> FocusState:
             appName=app_name,
             bundleIdentifier=None,
             processIdentifier=None,
+            atspiFocusPath=None,
         )
 
     focus_path = get_focus_path()
@@ -350,6 +352,7 @@ def current_focus() -> FocusState:
             appName=app_name,
             bundleIdentifier=None,
             processIdentifier=None,
+            atspiFocusPath=None,
         )
 
     role = get_accessible_property(focus_path, "org.a11y.atspi.Accessible", "Role")
@@ -377,7 +380,47 @@ def current_focus() -> FocusState:
         appName=str(name) if name else app_name,
         bundleIdentifier=None,
         processIdentifier=None,
+        atspiFocusPath=focus_path,
     )
+
+
+def focus_atspi_path(path: Optional[str]) -> bool:
+    if not path or not atspi_enabled():
+        return False
+
+    result = atspi_busctl(
+        [
+            "call",
+            "org.a11y.atspi.Registry",
+            path,
+            "org.a11y.atspi.Accessible",
+            "Focus",
+        ]
+    )
+    if result.returncode == 0:
+        time.sleep(0.12)
+        return True
+    return False
+
+
+def activate_target_window(app_name: Optional[str]) -> bool:
+    if not app_name:
+        return False
+
+    session_type = os.environ.get("XDG_SESSION_TYPE", "").lower()
+    if session_type == "x11" and shutil.which("xdotool"):
+        result = run_command(["xdotool", "search", "--name", app_name, "windowactivate"])
+        if result.returncode == 0:
+            time.sleep(0.12)
+            return True
+
+    if shutil.which("hyprctl"):
+        result = run_command(["hyprctl", "dispatch", "focuswindow", f"class:^{app_name}$"])
+        if result.returncode == 0:
+            time.sleep(0.12)
+            return True
+
+    return False
 
 
 def paste_with_tool() -> bool:
@@ -421,7 +464,16 @@ def paste_with_atspi() -> bool:
     return paste_with_tool()
 
 
-def paste_clipboard_contents(_bundle_identifier: Optional[str], _process_identifier: Optional[int]) -> bool:
+def paste_clipboard_contents(
+    _bundle_identifier: Optional[str],
+    _process_identifier: Optional[int],
+    atspi_focus_path: Optional[str] = None,
+    app_name: Optional[str] = None,
+) -> bool:
+    focused = focus_atspi_path(atspi_focus_path)
+    if not focused:
+        activate_target_window(app_name)
+
     if paste_with_tool():
         return True
     if atspi_enabled():
@@ -576,7 +628,20 @@ def main() -> int:
     if command == "paste":
         bundle_identifier = sys.argv[2] if len(sys.argv) >= 3 else None
         process_identifier = int(sys.argv[3]) if len(sys.argv) >= 4 and sys.argv[3].isdigit() else None
-        emit_json(asdict(OkState(ok=paste_clipboard_contents(bundle_identifier, process_identifier))))
+        atspi_focus_path = sys.argv[4] if len(sys.argv) >= 5 and sys.argv[4] else None
+        app_name = sys.argv[5] if len(sys.argv) >= 6 and sys.argv[5] else None
+        emit_json(
+            asdict(
+                OkState(
+                    ok=paste_clipboard_contents(
+                        bundle_identifier,
+                        process_identifier,
+                        atspi_focus_path,
+                        app_name,
+                    )
+                )
+            )
+        )
         return 0
 
     if command == "listen":

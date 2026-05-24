@@ -12,14 +12,14 @@ import type {
 import { RECOMMENDED_TEXT_MODEL } from '../shared/recommendations';
 import { usesElectronGlobalShortcut } from '../shared/triggers';
 import { playFeedbackSound } from './system/audio';
-import { processDictationAudio } from './pipeline/dictation';
+import { createIdleStatus, processDictationAudio } from './pipeline/dictation';
 import { readSessionHistory } from './data/history';
 import { applyLaunchAtLogin } from './system/login-item';
 import { readPipelineMetrics } from './data/metrics';
 import { pullOllamaModel, listOllamaModels, isOllamaReachable, ensureOllamaRunning } from './integrations/ollama';
 import { getFocusInfo } from './native/helper';
 import { getPermissionState, fetchLinuxSetupState, requestMicrophoneAccess, requestSystemAccess } from './native/permissions';
-import { getIdleStatusDetail, isLinux } from './platform';
+import { isLinux } from './platform';
 import { updateSettings as persistSettings, chooseStorageDirectory } from './settings/settings';
 import { directoryHasEntries, ensureStorage } from './settings/storage';
 
@@ -32,6 +32,7 @@ interface IpcDependencies {
   getPlatform: () => AppPlatform;
   showMainWindow: () => void;
   hideMainWindow: () => void;
+  prepareForPaste: () => void;
   ensureHotkeyListener: () => Promise<void>;
   restartHotkeyListener: () => Promise<void>;
 }
@@ -45,6 +46,14 @@ function hotkeysReady(
   }
 
   return permissions.accessibility && permissions.inputMonitoring && permissions.postEvents;
+}
+
+function resolveBootstrapStatus(settings: AppSettings, status: AppStatus): AppStatus {
+  if (status.phase === 'idle' && status.title === 'Ready') {
+    return createIdleStatus(settings.triggerMode);
+  }
+
+  return status;
 }
 
 export function registerIpcHandlers(dependencies: IpcDependencies): void {
@@ -73,7 +82,7 @@ export function registerIpcHandlers(dependencies: IpcDependencies): void {
       helperReady: dependencies.getHelperReady(),
       platform: dependencies.getPlatform(),
       linuxSetup,
-      status: dependencies.getStatus(),
+      status: resolveBootstrapStatus(settings, dependencies.getStatus()),
     };
   };
 
@@ -88,6 +97,11 @@ export function registerIpcHandlers(dependencies: IpcDependencies): void {
 
     if (previousSettings.triggerMode !== nextSettings.triggerMode) {
       await dependencies.restartHotkeyListener();
+
+      const currentStatus = dependencies.getStatus();
+      if (currentStatus.phase === 'idle' && currentStatus.title === 'Ready') {
+        dependencies.setStatus(createIdleStatus(nextSettings.triggerMode));
+      }
     }
 
     return buildBootstrapState();
@@ -131,11 +145,7 @@ export function registerIpcHandlers(dependencies: IpcDependencies): void {
     const { prepareTranscriber } = await import('./pipeline/transcription');
     await prepareTranscriber(settings, storage);
 
-    dependencies.setStatus({
-      phase: 'idle',
-      title: 'Ready',
-      detail: getIdleStatusDetail(settings.triggerMode),
-    });
+    dependencies.setStatus(createIdleStatus(settings.triggerMode));
 
     return buildBootstrapState();
   });
@@ -164,11 +174,7 @@ export function registerIpcHandlers(dependencies: IpcDependencies): void {
       });
     });
 
-    dependencies.setStatus({
-      phase: 'idle',
-      title: 'Ready',
-      detail: getIdleStatusDetail(settings.triggerMode),
-    });
+    dependencies.setStatus(createIdleStatus(settings.triggerMode));
 
     return buildBootstrapState();
   });
@@ -182,6 +188,7 @@ export function registerIpcHandlers(dependencies: IpcDependencies): void {
       targetFocus: request.targetFocus,
       recordingMs: request.recordingMs,
       setStatus: dependencies.setStatus,
+      prepareForPaste: dependencies.prepareForPaste,
     }),
   );
 

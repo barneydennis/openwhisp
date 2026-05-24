@@ -27,6 +27,7 @@ import type {
 import { RECOMMENDED_TEXT_MODEL, RECOMMENDED_WHISPER_LABEL } from '../shared/recommendations';
 import {
   areSystemPermissionsReady,
+  getIdleStatusDetail,
   getOverlayIdleHint,
   getTriggerBannerHeadline,
   getTriggerOptions,
@@ -463,13 +464,13 @@ export function App() {
     const stopStatus = window.openWhisp.onStatus((s) => { if (mounted) setStatus(s); });
     const stopHotkey = OVERLAY_VIEW
       ? window.openWhisp.onHotkey((e) => {
-          if (e.type === 'down') void handleHotkeyDown();
+          if (e.type === 'down') void handleHotkeyDown(e.targetFocus);
           if (e.type === 'up') void handleHotkeyUp();
           if (e.type === 'toggle') {
             if (recordingRef.current) {
               void handleHotkeyUp();
             } else {
-              void handleHotkeyDown();
+              void handleHotkeyDown(e.targetFocus);
             }
           }
           if (e.type === 'cancel') {
@@ -520,7 +521,7 @@ export function App() {
     }
   };
 
-  const handleHotkeyDown = async () => {
+  const handleHotkeyDown = async (capturedFocus?: FocusInfo) => {
     const current = await refreshBootstrap();
     const modelInstalled = current.ollamaModels.some((m) => m.name === current.settings.textModel);
     if (recordingRef.current || processingRef.current) return;
@@ -547,7 +548,8 @@ export function App() {
     }
 
     try {
-      targetFocusRef.current = await window.openWhisp.captureFocusTarget();
+      targetFocusRef.current =
+        capturedFocus ?? (await window.openWhisp.captureFocusTarget());
       recordingRef.current = true;
       await recorderRef.current?.start(current.settings.microphoneDeviceId);
       if (current.settings.audioFeedback) {
@@ -847,6 +849,10 @@ function HomePage({ status, bootstrap, setPage }: { status: AppStatus; bootstrap
   const level = LEVEL_OPTIONS.find((l) => l.value === bootstrap.settings.enhancementLevel);
   const style = STYLE_OPTIONS.find((s) => s.value === bootstrap.settings.styleMode);
   const bannerHeadline = getTriggerBannerHeadline(bootstrap.settings.triggerMode, bootstrap.platform);
+  const statusDetail =
+    status.phase === 'idle' && status.title === 'Ready'
+      ? getIdleStatusDetail(bootstrap.settings.triggerMode, bootstrap.platform)
+      : status.detail;
   return (
     <div className="page">
       <div className="page-header">
@@ -870,7 +876,7 @@ function HomePage({ status, bootstrap, setPage }: { status: AppStatus; bootstrap
             <div className={`status-dot status-${status.phase}`} />
             <div className="status-info">
               <strong>{status.title}</strong>
-              <span>{status.detail}</span>
+              <span>{statusDetail}</span>
             </div>
           </div>
           <ProgressBar phase={status.phase} progress={status.progress} />

@@ -24,9 +24,10 @@ interface ProcessDictationOptions {
   targetFocus?: FocusInfo;
   recordingMs?: number;
   setStatus: (status: AppStatus) => void;
+  prepareForPaste?: () => void;
 }
 
-function createIdleStatus(triggerMode: import('../../shared/types').TriggerMode = 'right-cmd-double'): AppStatus {
+export function createIdleStatus(triggerMode: import('../../shared/types').TriggerMode = 'right-cmd-double'): AppStatus {
   return {
     phase: 'idle',
     title: 'Ready',
@@ -44,6 +45,7 @@ export async function processDictationAudio({
   targetFocus,
   recordingMs,
   setStatus,
+  prepareForPaste,
 }: ProcessDictationOptions): Promise<ProcessAudioResult> {
   const storage = await ensureStorage(settings);
   const totalTimer = startTimer();
@@ -187,6 +189,10 @@ export async function processDictationAudio({
   let focusInfo = targetFocus;
 
   if (settings.autoPaste) {
+    focusInfo = targetFocus ?? (await getFocusInfo().catch(() => undefined));
+
+    prepareForPaste?.();
+
     setStatus({
       phase: 'pasting',
       title: 'Pasting',
@@ -195,7 +201,6 @@ export async function processDictationAudio({
       rawText,
     });
 
-    focusInfo = targetFocus ?? (await getFocusInfo().catch(() => undefined));
     const pasteTimer = startTimer();
     pasted = await triggerPaste(focusInfo).catch(() => false);
     pasteMs = pasteTimer.stop();

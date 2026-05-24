@@ -218,9 +218,11 @@ export async function getFocusInfo(): Promise<FocusInfo> {
 export async function triggerPaste(targetFocus?: FocusInfo): Promise<boolean> {
   const args = ['paste'];
 
-  if (targetFocus?.bundleIdentifier || typeof targetFocus?.processIdentifier === 'number') {
+  if (targetFocus) {
     args.push(targetFocus.bundleIdentifier ?? '');
     args.push(String(targetFocus.processIdentifier ?? ''));
+    args.push(targetFocus.atspiFocusPath ?? '');
+    args.push(targetFocus.appName ?? '');
   }
 
   const result = await runHelperJson<{ ok: boolean }>(args);

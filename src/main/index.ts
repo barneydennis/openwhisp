@@ -1,6 +1,6 @@
 import { app, BrowserWindow, Menu, Tray, nativeImage } from 'electron';
 import path from 'node:path';
-import { getInitialStatus } from './pipeline/dictation';
+import { createIdleStatus, getInitialStatus } from './pipeline/dictation';
 import {
   ensureHotkeyListener as registerHotkeyListener,
   stopHotkeyListener,
@@ -15,6 +15,7 @@ import { usesElectronGlobalShortcut } from '../shared/triggers';
 import { loadSettings } from './settings/settings';
 import { ensureStorage } from './settings/storage';
 import { getProjectRoot } from './paths';
+import { getFocusInfo } from './native/helper';
 import { createMainWindow, createOverlayWindow, positionOverlayWindow } from './windows';
 import type { AppSettings, AppStatus } from '../shared/types';
 
@@ -75,10 +76,24 @@ function setStatus(nextStatus: AppStatus): void {
   status = nextStatus;
   broadcast('app:status', nextStatus);
 
+  // Keep the overlay hidden while pasting so it cannot steal keyboard focus.
+  if (nextStatus.phase === 'pasting') {
+    hideOverlay();
+    return;
+  }
+
   if (settings.showOverlay || nextStatus.phase !== 'idle') {
     void showOverlay();
   } else {
     hideOverlay();
+  }
+}
+
+function prepareForPaste(): void {
+  hideOverlay();
+
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) {
+    mainWindow.blur();
   }
 }
 
@@ -140,12 +155,14 @@ async function ensureHotkeyListener(): Promise<void> {
 
   await registerHotkeyListener(
     settings,
-    (event) => {
-      broadcast('hotkey:event', event);
+    async (event) => {
+      let targetFocus: Awaited<ReturnType<typeof getFocusInfo>> | undefined;
 
       if (event.type === 'down' || event.type === 'toggle') {
-        void showOverlay();
+        targetFocus = await getFocusInfo().catch(() => undefined);
       }
+
+      broadcast('hotkey:event', { ...event, targetFocus });
     },
     (message) => {
       setStatus({
@@ -189,6 +206,7 @@ async function createWindows(): Promise<void> {
 
 async function bootstrap(): Promise<void> {
   settings = await loadSettings();
+  status = createIdleStatus(settings.triggerMode);
   await ensureStorage(settings);
   applyLaunchAtLogin(settings.launchAtLogin);
 
@@ -203,6 +221,7 @@ async function bootstrap(): Promise<void> {
     getPlatform: () => getAppPlatform(),
     showMainWindow,
     hideMainWindow,
+    prepareForPaste,
     ensureHotkeyListener,
     restartHotkeyListener,
   });
@@ -218,14 +237,32 @@ async function bootstrap(): Promise<void> {
 }
 
 function getTrayIconPath(): string {
+  const iconName = isLinux() ? 'trayLinux.png' : 'trayTemplate.png';
   if (app.isPackaged) {
-    return path.join(process.resourcesPath, 'icons', 'trayTemplate.png');
+    return path.join(process.resourcesPath, 'icons', iconName);
   }
-  return path.join(projectRoot, 'build', 'icons', 'trayTemplate.png');
+  return path.join(projectRoot, 'build', 'icons', iconName);
+}
+
+function getTrayIconPath2x(): string {
+  const iconName = isLinux() ? 'trayLinux@2x.png' : 'trayTemplate@2x.png';
+  if (app.isPackaged) {
+    return path.join(process.resourcesPath, 'icons', iconName);
+  }
+  return path.join(projectRoot, 'build', 'icons', iconName);
 }
 
 function createTray(): void {
   const icon = nativeImage.createFromPath(getTrayIconPath());
+  const icon2x = nativeImage.createFromPath(getTrayIconPath2x());
+  if (!icon2x.isEmpty()) {
+    icon.addRepresentation({
+      scaleFactor: 2,
+      width: icon2x.getSize().width,
+      height: icon2x.getSize().height,
+      buffer: icon2x.toPNG(),
+    });
+  }
   if (isMac()) {
     icon.setTemplateImage(true);
   }

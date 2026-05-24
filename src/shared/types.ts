@@ -59,6 +59,8 @@ export interface FocusInfo {
   appName?: string;
   bundleIdentifier?: string;
   processIdentifier?: number;
+  /** AT-SPI dbus path for the focused element (Linux only). */
+  atspiFocusPath?: string;
 }
 
 export interface AppStatus {
@@ -109,6 +111,8 @@ export interface DictationRequest {
 
 export interface HotkeyEvent {
   type: 'down' | 'up' | 'toggle' | 'cancel';
+  /** Focus captured in the main process before the overlay is shown. */
+  targetFocus?: FocusInfo;
 }
 
 export type AudioFeedbackKind = 'start' | 'stop';
