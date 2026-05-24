@@ -1,39 +1,75 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
-import { mkdir } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { chmod, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import readline from 'node:readline';
 import type { Readable } from 'node:stream';
-import { fileURLToPath } from 'node:url';
 
 import { app } from 'electron';
 
-import type { FocusInfo, HotkeyEvent, PermissionsState, TriggerMode } from '../shared/types';
-import { pathExists } from './storage';
+import type { FocusInfo, HotkeyEvent, LinuxSetupState, PermissionsState, TriggerMode } from '../../shared/types';
+import { getProjectRoot } from '../paths';
+import { isLinux, isMac } from '../platform';
+import { pathExists } from '../settings/storage';
 
-const projectRoot = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
-const helperSourcePath = path.join(projectRoot, 'swift', 'OpenWhispHelper.swift');
+const projectRoot = getProjectRoot();
+const macHelperSourcePath = path.join(projectRoot, 'swift', 'OpenWhispHelper.swift');
+const linuxHelperSourcePath = path.join(projectRoot, 'linux', 'openwhisp-helper.py');
 
 type ListenerProcess = ChildProcessByStdio<null, Readable, Readable>;
 
 let listenerProcess: ListenerProcess | null = null;
 
-function getHelperBinaryPath(): string {
+function getMacHelperBinaryPath(): string {
   return app.isPackaged
     ? path.join(process.resourcesPath, 'native', 'openwhisp-helper')
     : path.join(projectRoot, 'build', 'native', 'openwhisp-helper');
 }
 
-async function compileHelper(): Promise<boolean> {
-  if (app.isPackaged) {
-    return pathExists(getHelperBinaryPath());
+function getLinuxHelperScriptPath(): string {
+  return app.isPackaged
+    ? path.join(process.resourcesPath, 'native', 'openwhisp-helper.py')
+    : linuxHelperSourcePath;
+}
+
+function getHelperLaunch(args: string[]): { command: string; args: string[] } {
+  if (isLinux()) {
+    const python = ['/usr/bin/python3', '/bin/python3'].find((candidate) => existsSync(candidate));
+
+    return {
+      command: python ?? 'python3',
+      args: [getLinuxHelperScriptPath(), ...args],
+    };
   }
 
-  const outputPath = getHelperBinaryPath();
+  return {
+    command: getMacHelperBinaryPath(),
+    args,
+  };
+}
+
+function helperSpawnEnv(): NodeJS.ProcessEnv {
+  if (!isLinux()) {
+    return process.env;
+  }
+
+  return {
+    ...process.env,
+    PATH: `/usr/local/bin:/usr/bin:/bin:${process.env.PATH ?? ''}`,
+  };
+}
+
+async function compileMacHelper(): Promise<boolean> {
+  if (app.isPackaged) {
+    return pathExists(getMacHelperBinaryPath());
+  }
+
+  const outputPath = getMacHelperBinaryPath();
   const outputDirectory = path.dirname(outputPath);
   await mkdir(outputDirectory, { recursive: true });
 
   return new Promise<boolean>((resolve) => {
-    const child = spawn('swiftc', [helperSourcePath, '-o', outputPath], {
+    const child = spawn('swiftc', [macHelperSourcePath, '-o', outputPath], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -42,16 +78,50 @@ async function compileHelper(): Promise<boolean> {
   });
 }
 
-export async function ensureNativeHelper(): Promise<boolean> {
-  if (await pathExists(getHelperBinaryPath())) {
-    return true;
-  }
-
-  if (!(await pathExists(helperSourcePath))) {
+async function ensureLinuxHelper(): Promise<boolean> {
+  const scriptPath = getLinuxHelperScriptPath();
+  if (!(await pathExists(scriptPath))) {
     return false;
   }
 
-  return compileHelper();
+  if (!app.isPackaged) {
+    try {
+      await chmod(scriptPath, 0o755);
+    } catch {
+      // Best-effort; python3 can still execute the script directly.
+    }
+  }
+
+  return new Promise<boolean>((resolve) => {
+    const launch = getHelperLaunch(['permissions', 'status']);
+    const child = spawn(launch.command, launch.args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: helperSpawnEnv(),
+    });
+
+    child.on('error', () => resolve(false));
+    child.on('close', (code) => resolve(code === 0));
+  });
+}
+
+export async function ensureNativeHelper(): Promise<boolean> {
+  if (isLinux()) {
+    return ensureLinuxHelper();
+  }
+
+  if (isMac()) {
+    if (await pathExists(getMacHelperBinaryPath())) {
+      return true;
+    }
+
+    if (!(await pathExists(macHelperSourcePath))) {
+      return false;
+    }
+
+    return compileMacHelper();
+  }
+
+  return false;
 }
 
 async function runHelperJson<T>(args: string[]): Promise<T> {
@@ -60,9 +130,12 @@ async function runHelperJson<T>(args: string[]): Promise<T> {
     throw new Error('The native OpenWhisp helper is not available.');
   }
 
+  const launch = getHelperLaunch(args);
+
   return new Promise<T>((resolve, reject) => {
-    const child = spawn(getHelperBinaryPath(), args, {
+    const child = spawn(launch.command, launch.args, {
       stdio: ['ignore', 'pipe', 'pipe'],
+      env: helperSpawnEnv(),
     });
 
     let stdout = '';
@@ -95,12 +168,37 @@ async function runHelperJson<T>(args: string[]): Promise<T> {
 export async function getNativePermissionState(): Promise<PermissionsState> {
   try {
     return await runHelperJson<PermissionsState>(['permissions', 'status']);
-  } catch {
+  } catch (error) {
+    console.warn(
+      '[openwhisp] native permission check failed:',
+      error instanceof Error ? error.message : error,
+    );
     return {
       accessibility: false,
       inputMonitoring: false,
       postEvents: false,
       microphone: 'unknown',
+    };
+  }
+}
+
+export async function getLinuxSetupState(): Promise<LinuxSetupState | null> {
+  if (!isLinux()) {
+    return null;
+  }
+
+  try {
+    return await runHelperJson<LinuxSetupState>(['setup']);
+  } catch {
+    return {
+      sessionType: process.env.XDG_SESSION_TYPE === 'x11' ? 'x11' : 'wayland',
+      pasteTool: 'none',
+      atspiEnabled: false,
+      inputDeviceAccess: false,
+      inputGroupMember: false,
+      desktopEnvironment: 'other',
+      installPasteCommand: 'sudo pacman -S wtype',
+      inputGroupCommand: 'sudo usermod -aG input $USER',
     };
   }
 }
@@ -139,8 +237,10 @@ export async function startFnListener(
     return helperReady;
   }
 
-  const child = spawn(getHelperBinaryPath(), ['listen', triggerMode], {
+  const launch = getHelperLaunch(['listen', triggerMode]);
+  const child = spawn(launch.command, launch.args, {
     stdio: ['ignore', 'pipe', 'pipe'],
+    env: helperSpawnEnv(),
   });
 
   listenerProcess = child;

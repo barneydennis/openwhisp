@@ -1,7 +1,7 @@
 import { mkdir, access, readdir } from 'node:fs/promises';
 import path from 'node:path';
 
-import type { AppSettings } from '../shared/types';
+import type { AppSettings } from '../../shared/types';
 
 export interface StoragePaths {
   root: string;

@@ -8,13 +8,15 @@ import type {
   PipelineMetrics,
   ProcessAudioResult,
   SessionHistoryRecord,
-} from '../shared/types';
+} from '../../shared/types';
 import { getEnhancementPrompt } from './prompts';
-import { rewriteWithOllama } from './ollama';
-import { getFocusInfo, triggerPaste } from './native-helper';
-import { recordSessionHistory } from './history';
-import { recordPipelineMetrics, startTimer } from './metrics';
-import { ensureStorage } from './storage';
+import { rewriteWithOllama } from '../integrations/ollama';
+import { getFocusInfo, triggerPaste } from '../native/helper';
+import { recordSessionHistory } from '../data/history';
+import { recordPipelineMetrics, startTimer } from '../data/metrics';
+import { getIdleStatusDetail, isLinux } from '../platform';
+import { fetchLinuxSetupState } from '../native/permissions';
+import { ensureStorage } from '../settings/storage';
 
 interface ProcessDictationOptions {
   wavBase64: string;
@@ -24,12 +26,16 @@ interface ProcessDictationOptions {
   setStatus: (status: AppStatus) => void;
 }
 
-function createIdleStatus(): AppStatus {
+function createIdleStatus(triggerMode: import('../../shared/types').TriggerMode = 'right-cmd-double'): AppStatus {
   return {
     phase: 'idle',
     title: 'Ready',
-    detail: 'Double-tap right ⌘ to start, again to stop.',
+    detail: getIdleStatusDetail(triggerMode),
   };
+}
+
+export function getInitialStatus(): AppStatus {
+  return createIdleStatus();
 }
 
 export async function processDictationAudio({
@@ -193,6 +199,12 @@ export async function processDictationAudio({
     const pasteTimer = startTimer();
     pasted = await triggerPaste(focusInfo).catch(() => false);
     pasteMs = pasteTimer.stop();
+
+    if (!pasted && isLinux()) {
+      const linuxSetup = await fetchLinuxSetupState();
+      const installHint = linuxSetup?.installPasteCommand ?? 'sudo pacman -S wtype';
+      errorMessage = `Auto-paste failed. Text is on the clipboard — press Ctrl+V manually, or install a paste tool (${installHint}).`;
+    }
   }
 
   setStatus({
@@ -204,9 +216,11 @@ export async function processDictationAudio({
         : 'The raw transcription is on the clipboard because the rewrite model was unavailable.'
       : pasted
         ? 'The refined text was pasted into the active app.'
-        : focusInfo?.appName
-          ? `OpenWhisp copied the text, but it could not paste into ${focusInfo.appName}.`
-          : 'The refined text is on the clipboard.',
+        : errorMessage && isLinux() && settings.autoPaste
+          ? errorMessage
+          : focusInfo?.appName
+            ? `OpenWhisp copied the text, but it could not paste into ${focusInfo.appName}.`
+            : 'The refined text is on the clipboard.',
     preview: finalText,
     rawText,
   });
@@ -214,7 +228,7 @@ export async function processDictationAudio({
   emitMetrics(focusInfo);
 
   setTimeout(() => {
-    setStatus(createIdleStatus());
+    setStatus(createIdleStatus(settings.triggerMode));
   }, 1_500);
 
   return {
@@ -223,8 +237,4 @@ export async function processDictationAudio({
     pasted,
     focusInfo,
   };
-}
-
-export function getInitialStatus(): AppStatus {
-  return createIdleStatus();
 }

@@ -1,6 +1,7 @@
 import { ipcMain, shell } from 'electron';
 
 import type {
+  AppPlatform,
   AppSettings,
   AppStatus,
   AudioFeedbackKind,
@@ -9,16 +10,18 @@ import type {
   UpdateSettingsInput,
 } from '../shared/types';
 import { RECOMMENDED_TEXT_MODEL } from '../shared/recommendations';
-import { playFeedbackSound } from './audio';
-import { processDictationAudio } from './dictation';
-import { readSessionHistory } from './history';
-import { applyLaunchAtLogin } from './login-item';
-import { readPipelineMetrics } from './metrics';
-import { pullOllamaModel, listOllamaModels, isOllamaReachable, ensureOllamaRunning } from './ollama';
-import { getFocusInfo } from './native-helper';
-import { getPermissionState, requestMicrophoneAccess, requestSystemAccess } from './permissions';
-import { updateSettings as persistSettings, chooseStorageDirectory } from './settings';
-import { directoryHasEntries, ensureStorage } from './storage';
+import { usesElectronGlobalShortcut } from '../shared/triggers';
+import { playFeedbackSound } from './system/audio';
+import { processDictationAudio } from './pipeline/dictation';
+import { readSessionHistory } from './data/history';
+import { applyLaunchAtLogin } from './system/login-item';
+import { readPipelineMetrics } from './data/metrics';
+import { pullOllamaModel, listOllamaModels, isOllamaReachable, ensureOllamaRunning } from './integrations/ollama';
+import { getFocusInfo } from './native/helper';
+import { getPermissionState, fetchLinuxSetupState, requestMicrophoneAccess, requestSystemAccess } from './native/permissions';
+import { getIdleStatusDetail, isLinux } from './platform';
+import { updateSettings as persistSettings, chooseStorageDirectory } from './settings/settings';
+import { directoryHasEntries, ensureStorage } from './settings/storage';
 
 interface IpcDependencies {
   getSettings: () => AppSettings;
@@ -26,22 +29,37 @@ interface IpcDependencies {
   getStatus: () => AppStatus;
   setStatus: (status: AppStatus) => void;
   getHelperReady: () => boolean;
+  getPlatform: () => AppPlatform;
   showMainWindow: () => void;
   hideMainWindow: () => void;
   ensureHotkeyListener: () => Promise<void>;
   restartHotkeyListener: () => Promise<void>;
 }
 
+function hotkeysReady(
+  permissions: BootstrapState['permissions'],
+  settings: AppSettings,
+): boolean {
+  if (isLinux() && usesElectronGlobalShortcut(settings.triggerMode)) {
+    return true;
+  }
+
+  return permissions.accessibility && permissions.inputMonitoring && permissions.postEvents;
+}
+
 export function registerIpcHandlers(dependencies: IpcDependencies): void {
   const buildBootstrapState = async (): Promise<BootstrapState> => {
     const settings = dependencies.getSettings();
     const storage = await ensureStorage(settings);
-    const permissions = await getPermissionState();
-    if (permissions.accessibility && permissions.inputMonitoring && permissions.postEvents) {
+    const linuxSetup = await fetchLinuxSetupState();
+    const permissions = await getPermissionState(settings.triggerMode, linuxSetup ?? null);
+    if (hotkeysReady(permissions, settings)) {
       await dependencies.ensureHotkeyListener();
     }
     const ollamaReachable = await ensureOllamaRunning(settings.ollamaBaseUrl);
     const ollamaModels = ollamaReachable ? await listOllamaModels(settings.ollamaBaseUrl) : [];
+
+    console.log('[openwhisp] bootstrap linuxSetup:', JSON.stringify(linuxSetup));
 
     return {
       settings,
@@ -53,6 +71,8 @@ export function registerIpcHandlers(dependencies: IpcDependencies): void {
       ),
       speechModelReady: await directoryHasEntries(storage.models),
       helperReady: dependencies.getHelperReady(),
+      platform: dependencies.getPlatform(),
+      linuxSetup,
       status: dependencies.getStatus(),
     };
   };
@@ -89,12 +109,12 @@ export function registerIpcHandlers(dependencies: IpcDependencies): void {
   });
 
   ipcMain.handle('permissions:requestMicrophone', async () => {
-    await requestMicrophoneAccess();
+    await requestMicrophoneAccess(dependencies.getSettings().triggerMode);
     return buildBootstrapState();
   });
 
   ipcMain.handle('permissions:requestSystem', async () => {
-    await requestSystemAccess();
+    await requestSystemAccess(dependencies.getSettings().triggerMode);
     await dependencies.ensureHotkeyListener();
     return buildBootstrapState();
   });
@@ -108,13 +128,13 @@ export function registerIpcHandlers(dependencies: IpcDependencies): void {
     });
 
     const storage = await ensureStorage(settings);
-    const { prepareTranscriber } = await import('./transcription');
+    const { prepareTranscriber } = await import('./pipeline/transcription');
     await prepareTranscriber(settings, storage);
 
     dependencies.setStatus({
       phase: 'idle',
       title: 'Ready',
-      detail: 'Double-tap right ⌘ to start, again to stop.',
+      detail: getIdleStatusDetail(settings.triggerMode),
     });
 
     return buildBootstrapState();
@@ -147,7 +167,7 @@ export function registerIpcHandlers(dependencies: IpcDependencies): void {
     dependencies.setStatus({
       phase: 'idle',
       title: 'Ready',
-      detail: 'Double-tap right ⌘ to start, again to stop.',
+      detail: getIdleStatusDetail(settings.triggerMode),
     });
 
     return buildBootstrapState();

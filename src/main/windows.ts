@@ -2,6 +2,8 @@ import { fileURLToPath } from 'node:url';
 
 import { BrowserWindow, screen } from 'electron';
 
+import { isMac } from './platform';
+
 const preloadPath = fileURLToPath(new URL('../preload/index.cjs', import.meta.url));
 const rendererFilePath = fileURLToPath(new URL('../renderer/index.html', import.meta.url));
 const overlayWidth = 320;
@@ -37,11 +39,15 @@ export async function createMainWindow(): Promise<BrowserWindow> {
     minHeight: 520,
     show: false,
     backgroundColor: '#f5f5ef',
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: {
-      x: 18,
-      y: 18,
-    },
+    ...(isMac()
+      ? {
+          titleBarStyle: 'hiddenInset' as const,
+          trafficLightPosition: {
+            x: 18,
+            y: 18,
+          },
+        }
+      : {}),
     webPreferences: {
       preload: preloadPath,
       contextIsolation: true,

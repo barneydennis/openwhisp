@@ -1,7 +1,17 @@
 export type EnhancementLevel = 'none' | 'soft' | 'medium' | 'high';
 export type StyleMode = 'conversation' | 'vibe-coding';
 
-export type TriggerMode = 'fn' | 'right-cmd-double' | 'right-cmd-single';
+export type TriggerMode =
+  | 'fn'
+  | 'right-cmd-double'
+  | 'right-cmd-single'
+  | 'right-alt-double'
+  | 'right-alt-single'
+  | 'ctrl-shift-space'
+  | 'alt-space'
+  | 'super-space';
+
+export type AppPlatform = 'darwin' | 'linux' | 'win32';
 
 export type OverlayPhase =
   | 'idle'
@@ -60,6 +70,17 @@ export interface AppStatus {
   progress?: number;
 }
 
+export interface LinuxSetupState {
+  sessionType: 'wayland' | 'x11' | 'unknown';
+  pasteTool: 'wtype' | 'ydotool' | 'xdotool' | 'none';
+  atspiEnabled: boolean;
+  inputDeviceAccess: boolean;
+  inputGroupMember: boolean;
+  desktopEnvironment: 'kde' | 'gnome' | 'other';
+  installPasteCommand: string;
+  inputGroupCommand: string;
+}
+
 export interface BootstrapState {
   settings: AppSettings;
   permissions: PermissionsState;
@@ -68,6 +89,8 @@ export interface BootstrapState {
   recommendedModelInstalled: boolean;
   speechModelReady: boolean;
   helperReady: boolean;
+  platform: AppPlatform;
+  linuxSetup?: LinuxSetupState;
   status: AppStatus;
 }
 

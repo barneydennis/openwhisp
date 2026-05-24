@@ -1,7 +1,7 @@
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import type { SessionHistoryRecord } from '../shared/types';
+import type { SessionHistoryRecord } from '../../shared/types';
 
 const HISTORY_FILE_NAME = 'history.jsonl';
 const HISTORY_READ_LIMIT = 500;

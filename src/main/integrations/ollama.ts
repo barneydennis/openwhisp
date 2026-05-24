@@ -1,7 +1,11 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { promisify } from 'node:util';
 
-import type { OllamaModelInfo } from '../shared/types';
+import type { OllamaModelInfo } from '../../shared/types';
+import { isMac } from '../platform';
+
+const execFileAsync = promisify(execFile);
 
 interface OllamaTagsResponse {
   models?: Array<{
@@ -58,18 +62,35 @@ async function fetchWithTimeout(
   }
 }
 
-const OLLAMA_APP_PATH = '/Applications/Ollama.app';
+const MAC_OLLAMA_APP_PATH = '/Applications/Ollama.app';
 
 export function isOllamaInstalled(): boolean {
-  return fs.existsSync(OLLAMA_APP_PATH);
+  if (isMac()) {
+    return fs.existsSync(MAC_OLLAMA_APP_PATH);
+  }
+
+  try {
+    execFileSync('sh', ['-lc', 'command -v ollama >/dev/null 2>&1']);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function launchOllamaApp(): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    execFile('open', ['-a', 'Ollama'], (error) => {
-      if (error) reject(error);
-      else resolve();
+  if (isMac()) {
+    await execFileAsync('open', ['-a', 'Ollama']);
+    return;
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn('ollama', ['serve'], {
+      detached: true,
+      stdio: 'ignore',
     });
+    child.on('error', reject);
+    child.unref();
+    resolve();
   });
 }
 

@@ -1,4 +1,4 @@
-import type { EnhancementLevel, StyleMode } from '../shared/types';
+import type { EnhancementLevel, StyleMode } from '../../shared/types';
 
 /* ────────────────────────────────────────────────
    Base rules — always applied, but kept minimal

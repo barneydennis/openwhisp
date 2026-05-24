@@ -1,7 +1,7 @@
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import type { PipelineMetrics } from '../shared/types';
+import type { PipelineMetrics } from '../../shared/types';
 
 const METRICS_FILE_NAME = 'metrics.jsonl';
 const METRICS_READ_LIMIT = 500;

@@ -3,7 +3,9 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { createDefaultSettings } from './defaults';
-import type { AppSettings, UpdateSettingsInput } from '../shared/types';
+import { getAppPlatform } from '../platform';
+import { normalizeTriggerMode } from '../../shared/triggers';
+import type { AppSettings, UpdateSettingsInput } from '../../shared/types';
 
 const SETTINGS_FILE = 'settings.json';
 
@@ -16,7 +18,13 @@ export async function loadSettings(): Promise<AppSettings> {
 
   try {
     const raw = await readFile(settingsPath, 'utf8');
-    return { ...createDefaultSettings(), ...(JSON.parse(raw) as Partial<AppSettings>) };
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const platform = getAppPlatform();
+    return {
+      ...createDefaultSettings(),
+      ...parsed,
+      triggerMode: normalizeTriggerMode(parsed.triggerMode, platform),
+    };
   } catch {
     const defaults = createDefaultSettings();
     await saveSettings(defaults);
@@ -34,9 +42,13 @@ export async function updateSettings(
   current: AppSettings,
   updates: UpdateSettingsInput,
 ): Promise<AppSettings> {
+  const platform = getAppPlatform();
   const nextSettings = {
     ...current,
     ...updates,
+    ...(updates.triggerMode
+      ? { triggerMode: normalizeTriggerMode(updates.triggerMode, platform) }
+      : {}),
   };
 
   await saveSettings(nextSettings);

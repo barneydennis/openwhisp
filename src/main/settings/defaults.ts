@@ -1,12 +1,13 @@
 import { app } from 'electron';
 import path from 'node:path';
 
-import type { AppSettings, EnhancementLevel } from '../shared/types';
+import type { AppSettings, EnhancementLevel } from '../../shared/types';
+import { getDefaultTriggerMode, getAppPlatform } from '../platform';
 import {
   RECOMMENDED_TEXT_MODEL,
   RECOMMENDED_WHISPER_LABEL,
   RECOMMENDED_WHISPER_MODEL,
-} from '../shared/recommendations';
+} from '../../shared/recommendations';
 
 export const APP_NAME = 'OpenWhisp';
 
@@ -36,7 +37,7 @@ export function createDefaultSettings(): AppSettings {
     setupComplete: false,
     microphoneDeviceId: '',
     microphoneDeviceLabel: '',
-    triggerMode: 'right-cmd-double',
+    triggerMode: getDefaultTriggerMode(getAppPlatform()),
     audioFeedback: true,
   };
 }

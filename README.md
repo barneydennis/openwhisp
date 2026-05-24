@@ -36,8 +36,9 @@ Each style has four enhancement levels: **No Filter**, **Soft**, **Medium**, and
 
 ## Requirements
 
-- macOS (Apple Silicon recommended)
-- [Ollama](https://ollama.com/download/mac) — OpenWhisp auto-launches it if installed
+- [Bun](https://bun.sh) 1.3+
+- macOS or Linux
+- [Ollama](https://ollama.com) — OpenWhisp auto-launches it if installed
 - ~10 GB disk space for models (downloaded on first launch)
 
 ## Getting started
@@ -57,9 +58,9 @@ ollama pull gemma4:e4b
 ```bash
 git clone https://github.com/giusmarci/openwhisp.git
 cd openwhisp
-npm install
-npm run build:native
-npm run dev
+bun install
+bun run build:native
+bun run dev
 ```
 
 On first launch, the setup wizard will walk you through:
@@ -86,13 +87,13 @@ You can switch to any Ollama-compatible model from the Models page.
 - **@huggingface/transformers** — local Whisper inference
 - **Ollama** — local LLM inference via API
 - **Swift** — native macOS helper for Fn key listening, focus detection, and paste simulation
-- **electron-vite** — build tooling
+- **electron-vite** + **Bun** — build tooling
 - **Hugeicons** — UI icons
 
 ## Building for distribution
 
 ```bash
-npm run package
+bun run package
 ```
 
 Builds the Electron app, compiles the Swift helper, and packages everything into a `.dmg` and `.zip` in the `release/` directory.

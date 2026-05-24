@@ -1,7 +1,7 @@
 import { env, pipeline } from '@huggingface/transformers';
 
-import type { AppSettings } from '../shared/types';
-import type { StoragePaths } from './storage';
+import type { AppSettings } from '../../shared/types';
+import type { StoragePaths } from '../settings/storage';
 
 type Transcriber = (
   audio: Float32Array,

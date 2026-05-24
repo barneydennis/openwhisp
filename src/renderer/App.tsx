@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Analytics01Icon,
@@ -12,10 +12,12 @@ import {
 import { AudioRecorder } from './audio-recorder';
 import logoUrl from './logo.png';
 import type {
+  AppPlatform,
   AppStatus,
   BootstrapState,
   EnhancementLevel,
   FocusInfo,
+  PermissionsState,
   PipelineMetrics,
   PipelineOutcome,
   SessionHistoryRecord,
@@ -23,6 +25,17 @@ import type {
   TriggerMode,
 } from '../shared/types';
 import { RECOMMENDED_TEXT_MODEL, RECOMMENDED_WHISPER_LABEL } from '../shared/recommendations';
+import {
+  areSystemPermissionsReady,
+  getOverlayIdleHint,
+  getTriggerBannerHeadline,
+  getTriggerOptions,
+  getTriggerStopHint,
+  requiresNativeInputAccess,
+  usesElectronGlobalShortcut,
+  type TriggerOption,
+} from '../shared/triggers';
+import { getLinuxPermissionLabels } from '../shared/linux-setup';
 
 const OVERLAY_VIEW = window.location.hash === '#overlay';
 
@@ -43,29 +56,323 @@ interface StyleOption {
   levels: Record<EnhancementLevel, { example: string }>;
 }
 
-interface TriggerOption {
-  value: TriggerMode;
-  label: string;
-  description: string;
+function getPlatformDeviceLabel(platform: AppPlatform): string {
+  if (platform === 'darwin') return 'Mac';
+  if (platform === 'win32') return 'PC';
+  return 'machine';
 }
 
-const TRIGGER_OPTIONS: TriggerOption[] = [
-  {
-    value: 'right-cmd-double',
-    label: 'Double-tap right ⌘',
-    description: 'Double-tap the right Command key to start, again to stop.',
-  },
-  {
-    value: 'right-cmd-single',
-    label: 'Single-tap right ⌘',
-    description: 'Single-tap the right Command key to toggle dictation.',
-  },
-  {
-    value: 'fn',
-    label: 'Function (Globe) key',
-    description: 'Hold the Fn / Globe key to talk; release to stop.',
-  },
-];
+function RefreshButton({
+  busy,
+  onClick,
+  label = 'Refresh',
+  disabled = false,
+}: {
+  busy: boolean;
+  onClick: () => void | Promise<void>;
+  label?: string;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      className={`btn btn-link refresh-btn${busy ? ' refresh-btn-busy' : ''}`}
+      type="button"
+      onClick={() => void onClick()}
+      disabled={busy || disabled}
+      aria-busy={busy}
+    >
+      {busy ? 'Refreshing…' : label}
+    </button>
+  );
+}
+
+function isPasteReady(bootstrap: BootstrapState): boolean {
+  if (bootstrap.platform === 'linux' && bootstrap.linuxSetup) {
+    return bootstrap.linuxSetup.pasteTool !== 'none';
+  }
+
+  return bootstrap.permissions.postEvents;
+}
+
+function CopyCommandButton({ label, text }: { label: string; text: string }) {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) {
+      return;
+    }
+
+    const timeout = window.setTimeout(() => setCopied(false), 2000);
+    return () => window.clearTimeout(timeout);
+  }, [copied]);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  return (
+    <button
+      className={`btn btn-sm btn-secondary copy-command-btn${copied ? ' copy-command-btn-copied' : ''}`}
+      type="button"
+      onClick={() => void handleCopy()}
+      aria-live="polite"
+    >
+      {copied ? (
+        <>
+          <CheckIcon size={12} />
+          Copied!
+        </>
+      ) : (
+        label
+      )}
+    </button>
+  );
+}
+
+function isInputMonitoringReady(bootstrap: BootstrapState): boolean {
+  if (bootstrap.platform === 'linux') {
+    if (usesElectronGlobalShortcut(bootstrap.settings.triggerMode)) {
+      return true;
+    }
+    return bootstrap.linuxSetup?.inputDeviceAccess ?? bootstrap.permissions.inputMonitoring;
+  }
+
+  return bootstrap.permissions.inputMonitoring;
+}
+
+function PermItem({
+  name,
+  ok,
+  label,
+  action,
+  children,
+}: {
+  name: string;
+  ok: boolean;
+  label: string;
+  action?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="perm-item">
+      <div className="perm-row">
+        <span className="perm-name">{name}</span>
+        <span className={`perm-status${ok ? ' perm-ok' : ' perm-missing'}`}>{label}</span>
+        {action}
+      </div>
+      {!ok && children ? <div className="perm-help">{children}</div> : null}
+    </div>
+  );
+}
+
+function LinuxPasteHelpContent({
+  setup,
+}: {
+  setup: NonNullable<BootstrapState['linuxSetup']>;
+}) {
+  return (
+    <div className="linux-setup-step">
+      <p>
+        Install a small tool to send Ctrl+V to other apps on{' '}
+        {setup.sessionType === 'wayland' ? 'Wayland' : 'Linux'}, then click Refresh.
+      </p>
+      <code className="linux-setup-command">{setup.installPasteCommand}</code>
+      <CopyCommandButton label="Copy install command" text={setup.installPasteCommand} />
+    </div>
+  );
+}
+
+function LinuxInputMonitoringHelpContent({
+  setup,
+}: {
+  setup: NonNullable<BootstrapState['linuxSetup']>;
+}) {
+  if (setup.inputGroupMember && !setup.inputDeviceAccess) {
+    return (
+      <div className="linux-setup-step">
+        <p>
+          Your account is in the <code>input</code> group, but this login session has not picked up
+          the change yet. Log out and back in (or reboot), then click Refresh.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="linux-setup-step">
+      <p>
+        Super, Alt, and Fn triggers need read access to <code>/dev/input</code>. Add your user to
+        the input group, then log out and back in:
+      </p>
+      <code className="linux-setup-command">{setup.inputGroupCommand}</code>
+      <CopyCommandButton label="Copy input-group command" text={setup.inputGroupCommand} />
+    </div>
+  );
+}
+
+function LinuxAccessibilityHelpContent({
+  onAction,
+}: {
+  onAction: (l: string, a: () => Promise<BootstrapState>) => Promise<void>;
+}) {
+  return (
+    <div className="linux-setup-step">
+      <p>Optional — helps OpenWhisp detect focused text fields in other apps.</p>
+      <button
+        className="btn btn-sm btn-secondary"
+        type="button"
+        onClick={() => void onAction('system', () => window.openWhisp.requestSystemAccess())}
+      >
+        Open accessibility settings
+      </button>
+    </div>
+  );
+}
+
+function PermissionsGrid({
+  bootstrap,
+  busyAction,
+  onAction,
+}: {
+  bootstrap: BootstrapState;
+  busyAction: string | null;
+  onAction: (l: string, a: () => Promise<BootstrapState>) => Promise<void>;
+}) {
+  const p = bootstrap.permissions;
+  const setup = bootstrap.linuxSetup;
+  const micOk = isMicrophoneReady(p, bootstrap.platform);
+  const pasteOk = isPasteReady(bootstrap);
+  const inputMonitoringOk = isInputMonitoringReady(bootstrap);
+  const accessibilityOk = p.accessibility;
+  const linuxLabels =
+    bootstrap.platform === 'linux' && setup
+      ? getLinuxPermissionLabels(p, setup, bootstrap.settings.triggerMode)
+      : null;
+  const showInputMonitoringHelp =
+    bootstrap.platform === 'linux' &&
+    setup &&
+    requiresNativeInputAccess(bootstrap.settings.triggerMode) &&
+    !setup.inputDeviceAccess;
+  const showPasteHelp = bootstrap.platform === 'linux' && setup && !pasteOk;
+
+  return (
+    <div className="perm-grid">
+      <PermItem
+        name="Microphone"
+        ok={micOk}
+        label={getMicrophoneStatusLabel(p, bootstrap.platform)}
+        action={
+          !micOk ? (
+            <button
+              className="btn btn-sm btn-primary"
+              onClick={() => void onAction('mic', () => window.openWhisp.requestMicrophoneAccess())}
+            >
+              Allow
+            </button>
+          ) : undefined
+        }
+      >
+        {bootstrap.platform === 'linux' ? (
+          <p className="perm-help-text">OpenWhisp will prompt you the first time you dictate.</p>
+        ) : (
+          <p className="perm-help-text">Allow microphone access in System Settings, then click Refresh.</p>
+        )}
+      </PermItem>
+
+      <PermItem
+        name="Accessibility"
+        ok={accessibilityOk}
+        label={linuxLabels ? linuxLabels.accessibility : accessibilityOk ? 'Granted' : 'Not granted'}
+      >
+        {bootstrap.platform === 'linux' ? (
+          <LinuxAccessibilityHelpContent onAction={onAction} />
+        ) : (
+          <p className="perm-help-text">
+            Enable OpenWhisp under System Settings → Privacy &amp; Security → Accessibility, then click
+            Refresh.
+          </p>
+        )}
+      </PermItem>
+
+      <PermItem
+        name="Input Monitoring"
+        ok={inputMonitoringOk}
+        label={
+          linuxLabels ? linuxLabels.inputMonitoring : inputMonitoringOk ? 'Granted' : 'Not granted'
+        }
+      >
+        {showInputMonitoringHelp && setup ? (
+          <LinuxInputMonitoringHelpContent setup={setup} />
+        ) : (
+          <p className="perm-help-text">
+            Enable OpenWhisp under System Settings → Privacy &amp; Security → Input Monitoring, then click
+            Refresh.
+          </p>
+        )}
+      </PermItem>
+
+      <PermItem
+        name="Paste Events"
+        ok={pasteOk}
+        label={linuxLabels ? linuxLabels.postEvents : pasteOk ? 'Granted' : 'Not granted'}
+      >
+        {showPasteHelp && setup ? (
+          <LinuxPasteHelpContent setup={setup} />
+        ) : (
+          <p className="perm-help-text">
+            Enable OpenWhisp under System Settings → Privacy &amp; Security → Automation, then click
+            Refresh.
+          </p>
+        )}
+      </PermItem>
+
+      {bootstrap.platform === 'darwin' && (
+        <button
+          className="btn btn-link btn-muted perm-settings-link"
+          type="button"
+          onClick={() => void window.openWhisp.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy')}
+        >
+          Manage in System Settings
+        </button>
+      )}
+      {!areSystemPermissionsReady(p, bootstrap.platform, bootstrap.settings.triggerMode) &&
+        bootstrap.platform === 'darwin' && (
+          <button
+            className="btn btn-sm btn-secondary perm-settings-link"
+            type="button"
+            disabled={busyAction === 'system'}
+            onClick={() => void onAction('system', () => window.openWhisp.requestSystemAccess())}
+          >
+            {busyAction === 'system' ? 'Opening...' : 'Grant Permissions'}
+          </button>
+        )}
+    </div>
+  );
+}
+
+function isMicrophoneReady(permissions: PermissionsState, platform: AppPlatform): boolean {
+  if (permissions.microphone === 'granted') {
+    return true;
+  }
+
+  // Linux has no OS-level mic API; Chromium prompts when recording starts.
+  return platform === 'linux' && permissions.microphone === 'unknown';
+}
+
+function getMicrophoneStatusLabel(permissions: PermissionsState, platform: AppPlatform): string {
+  if (permissions.microphone === 'granted') {
+    return 'Granted';
+  }
+  if (platform === 'linux' && permissions.microphone === 'unknown') {
+    return 'Prompt on first use';
+  }
+  return 'Not granted';
+}
 
 const LEVEL_OPTIONS: LevelOption[] = [
   { value: 'none', label: 'No filter', caption: 'Minimal touch — fix typos only.', detail: 'Corrects spelling and punctuation. Your exact words, cleaned up.', intensity: 1 },
@@ -218,12 +525,12 @@ export function App() {
     const modelInstalled = current.ollamaModels.some((m) => m.name === current.settings.textModel);
     if (recordingRef.current || processingRef.current) return;
 
-    if (current.permissions.microphone !== 'granted') {
+    if (!isMicrophoneReady(current.permissions, current.platform)) {
       pushStatus({ phase: 'error', title: 'Microphone needed', detail: 'Grant microphone access in setup.' });
       await window.openWhisp.showMainWindow();
       return;
     }
-    if (!current.permissions.inputMonitoring || !current.permissions.postEvents || !current.permissions.accessibility) {
+    if (!areSystemPermissionsReady(current.permissions, current.platform, current.settings.triggerMode)) {
       pushStatus({ phase: 'error', title: 'System access needed', detail: 'Enable permissions in setup.' });
       await window.openWhisp.showMainWindow();
       return;
@@ -247,12 +554,7 @@ export function App() {
         window.openWhisp.playFeedback('start');
       }
       const micName = current.settings.microphoneDeviceLabel || 'system default';
-      const triggerHint =
-        current.settings.triggerMode === 'fn'
-          ? 'Release Fn to stop.'
-          : current.settings.triggerMode === 'right-cmd-single'
-            ? 'Tap right ⌘ again to stop.'
-            : 'Double-tap right ⌘ again to stop.';
+      const triggerHint = getTriggerStopHint(current.settings.triggerMode, current.platform);
       pushStatus({
         phase: 'listening',
         title: 'Listening',
@@ -313,7 +615,16 @@ export function App() {
     });
   };
 
-  if (OVERLAY_VIEW) return <OverlayBar status={status} audioLevel={audioLevel} triggerMode={bootstrap?.settings.triggerMode ?? 'right-cmd-double'} />;
+  if (OVERLAY_VIEW) {
+    return (
+      <OverlayBar
+        status={status}
+        audioLevel={audioLevel}
+        triggerMode={bootstrap?.settings.triggerMode ?? 'right-cmd-double'}
+        platform={bootstrap?.platform ?? 'darwin'}
+      />
+    );
+  }
   if (!bootstrap) {
     return <main className="app-shell loading-shell"><div className="loading-spinner" /><span className="loading-text">Loading Openwhisp</span></main>;
   }
@@ -364,7 +675,7 @@ function SetupWizard({ bootstrap, busyAction, onAction, onRefresh, onComplete }:
           <div className="setup-step setup-step-center">
             <div className="ready-icon"><CheckIcon size={32} /></div>
             <h1 className="setup-title serif">You're All Set</h1>
-            <p className="setup-desc">Double-tap right ⌘ to start dictating, double-tap again to stop. Openwhisp handles the rest.</p>
+            <p className="setup-desc">{getTriggerBannerHeadline(bootstrap.settings.triggerMode, bootstrap.platform)} Openwhisp handles the rest.</p>
             <div className="setup-nav"><button className="btn btn-ghost" onClick={back}>Back</button><button className="btn btn-primary" onClick={onComplete}>Start Dictating</button></div>
           </div>
         )}
@@ -426,24 +737,44 @@ function ModelsStep({ bootstrap, busyAction, onAction, onNext, onBack }: { boots
 }
 
 function PermissionsStep({ bootstrap, busyAction, onAction, onNext, onBack }: { bootstrap: BootstrapState; busyAction: string | null; onAction: (l: string, a: () => Promise<BootstrapState>) => Promise<void>; onNext: () => void; onBack: () => void }) {
-  const micOk = bootstrap.permissions.microphone === 'granted';
-  const sysOk = bootstrap.permissions.accessibility && bootstrap.permissions.inputMonitoring && bootstrap.permissions.postEvents;
+  const micOk = isMicrophoneReady(bootstrap.permissions, bootstrap.platform);
+  const sysOk = areSystemPermissionsReady(
+    bootstrap.permissions,
+    bootstrap.platform,
+    bootstrap.settings.triggerMode,
+  );
+
   return (
     <div className="setup-step">
       <h1 className="setup-title serif">Allow Access</h1>
       <p className="setup-desc">Openwhisp needs permissions to listen, transcribe, and paste.</p>
       <div className="s-card">
         <div className="s-card-row">
-          <div className="s-card-info"><strong>Microphone</strong><span>Captures your voice</span></div>
-          {micOk ? <span className="badge badge-ready"><CheckIcon size={12} /> Granted</span> : <button className="btn btn-sm btn-primary" disabled={busyAction === 'mic'} onClick={() => void onAction('mic', () => window.openWhisp.requestMicrophoneAccess())}>{busyAction === 'mic' ? 'Requesting...' : 'Allow'}</button>}
+          <div className="s-card-info"><strong>Dictation shortcut</strong><span>Pick the key combo that fits your keyboard</span></div>
         </div>
         <div className="s-card-divider" />
-        <div className="s-card-row">
-          <div className="s-card-info"><strong>System Access</strong><span>Trigger key and auto-paste</span></div>
-          {sysOk ? <span className="badge badge-ready"><CheckIcon size={12} /> Granted</span> : <button className="btn btn-sm btn-primary" disabled={busyAction === 'system'} onClick={() => void onAction('system', () => window.openWhisp.requestSystemAccess())}>{busyAction === 'system' ? 'Opening...' : 'Allow'}</button>}
-        </div>
+        <TriggerPicker
+          platform={bootstrap.platform}
+          value={bootstrap.settings.triggerMode}
+          onChange={(mode) => void onAction('settings', () => window.openWhisp.updateSettings({ triggerMode: mode }))}
+          hint={
+            bootstrap.platform === 'linux'
+              ? 'Most laptop keyboards have no right Super key — try Ctrl+Shift+Space or right Alt.'
+              : undefined
+          }
+        />
       </div>
-      {!sysOk && <p className="setup-hint">macOS will prompt you in System Settings. You may need to restart the app.</p>}
+      <div className="s-card">
+        <div className="s-card-row s-card-row-head">
+          <div className="s-card-info"><strong>Permissions</strong><span>Check each item below, then refresh</span></div>
+          <RefreshButton
+            busy={busyAction === 'refresh-permissions'}
+            onClick={() => onAction('refresh-permissions', () => window.openWhisp.bootstrap())}
+          />
+        </div>
+        <div className="s-card-divider" />
+        <PermissionsGrid bootstrap={bootstrap} busyAction={busyAction} onAction={onAction} />
+      </div>
       <div className="setup-nav"><button className="btn btn-ghost" onClick={onBack}>Back</button><button className="btn btn-primary" onClick={onNext} disabled={!micOk || !sysOk}>Continue</button></div>
     </div>
   );
@@ -504,7 +835,7 @@ function MainView({ bootstrap, status, busyAction, onAction }: {
         {page === 'models' && <ModelsPage bootstrap={bootstrap} busyAction={busyAction} onAction={onAction} />}
         {page === 'metrics' && <MetricsPage status={status} />}
         {page === 'history' && <HistoryPage status={status} />}
-        {page === 'preferences' && <PreferencesPage bootstrap={bootstrap} onAction={onAction} />}
+        {page === 'preferences' && <PreferencesPage bootstrap={bootstrap} busyAction={busyAction} onAction={onAction} />}
       </main>
     </div>
   );
@@ -515,12 +846,7 @@ function MainView({ bootstrap, status, busyAction, onAction }: {
 function HomePage({ status, bootstrap, setPage }: { status: AppStatus; bootstrap: BootstrapState; setPage: (p: Page) => void }) {
   const level = LEVEL_OPTIONS.find((l) => l.value === bootstrap.settings.enhancementLevel);
   const style = STYLE_OPTIONS.find((s) => s.value === bootstrap.settings.styleMode);
-  const bannerHeadline =
-    bootstrap.settings.triggerMode === 'fn'
-      ? 'Hold Fn. Speak. Release.'
-      : bootstrap.settings.triggerMode === 'right-cmd-single'
-        ? 'Tap right ⌘. Speak. Tap again.'
-        : 'Double-tap right ⌘. Speak. Double-tap again.';
+  const bannerHeadline = getTriggerBannerHeadline(bootstrap.settings.triggerMode, bootstrap.platform);
   return (
     <div className="page">
       <div className="page-header">
@@ -530,7 +856,7 @@ function HomePage({ status, bootstrap, setPage }: { status: AppStatus; bootstrap
       <div className="banner">
         <div className="banner-content">
           <h3 className="serif">{bannerHeadline}</h3>
-          <p>Your voice, transcribed and polished entirely on your Mac. No cloud. No latency.</p>
+          <p>Your voice, transcribed and polished entirely on your {getPlatformDeviceLabel(bootstrap.platform)}. No cloud. No latency.</p>
         </div>
         <div className="banner-visual" aria-hidden="true">
           <div className="banner-circle" />
@@ -661,7 +987,10 @@ function ModelsPage({ bootstrap, busyAction, onAction }: { bootstrap: BootstrapS
       <div className="card">
         <div className="card-head">
           <h3>Text Enhancement</h3>
-          <button className="btn btn-link" onClick={() => void onAction('refresh', () => window.openWhisp.refreshOllama())}>Refresh</button>
+          <RefreshButton
+            busy={busyAction === 'refresh-ollama'}
+            onClick={() => onAction('refresh-ollama', () => window.openWhisp.refreshOllama())}
+          />
         </div>
         <div className="setting-row">
           <label className="setting-label" htmlFor="model-select">Rewrite model</label>
@@ -693,12 +1022,64 @@ function ModelsPage({ bootstrap, busyAction, onAction }: { bootstrap: BootstrapS
   );
 }
 
+/* ── Trigger picker ───────────────────────────── */
+
+function TriggerPicker({
+  platform,
+  value,
+  onChange,
+  hint,
+}: {
+  platform: AppPlatform;
+  value: TriggerMode;
+  onChange: (mode: TriggerMode) => void;
+  hint?: string;
+}) {
+  const options = getTriggerOptions(platform);
+
+  return (
+    <>
+      {hint && <p className="card-hint">{hint}</p>}
+      <div className="trigger-options">
+        {options.map((option: TriggerOption) => {
+          const active = value === option.value;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              className={`trigger-option${active ? ' trigger-option-active' : ''}`}
+              onClick={() => onChange(option.value)}
+              aria-pressed={active}
+            >
+              <div className="trigger-option-radio" aria-hidden="true">
+                <span className={`trigger-option-dot${active ? ' trigger-option-dot-on' : ''}`} />
+              </div>
+              <div className="trigger-option-info">
+                <strong>{option.label}</strong>
+                <span>{option.description}</span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
 /* ── Preferences ──────────────────────────────── */
 
-function PreferencesPage({ bootstrap, onAction }: { bootstrap: BootstrapState; onAction: (l: string, a: () => Promise<BootstrapState>) => Promise<void> }) {
+function PreferencesPage({
+  bootstrap,
+  busyAction,
+  onAction,
+}: {
+  bootstrap: BootstrapState;
+  busyAction: string | null;
+  onAction: (l: string, a: () => Promise<BootstrapState>) => Promise<void>;
+}) {
   const p = bootstrap.permissions;
-  const micOk = p.microphone === 'granted';
-  const sysOk = p.accessibility && p.inputMonitoring && p.postEvents;
+  const micOk = isMicrophoneReady(p, bootstrap.platform);
+  const refreshing = busyAction === 'refresh-permissions';
 
   return (
     <div className="page">
@@ -711,29 +1092,16 @@ function PreferencesPage({ bootstrap, onAction }: { bootstrap: BootstrapState; o
 
       <div className="card">
         <div className="card-head"><h3>Trigger</h3></div>
-        <p className="card-hint">Choose how you start and stop dictation.</p>
-        <div className="trigger-options">
-          {TRIGGER_OPTIONS.map((option) => {
-            const active = bootstrap.settings.triggerMode === option.value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                className={`trigger-option${active ? ' trigger-option-active' : ''}`}
-                onClick={() => void onAction('settings', () => window.openWhisp.updateSettings({ triggerMode: option.value }))}
-                aria-pressed={active}
-              >
-                <div className="trigger-option-radio" aria-hidden="true">
-                  <span className={`trigger-option-dot${active ? ' trigger-option-dot-on' : ''}`} />
-                </div>
-                <div className="trigger-option-info">
-                  <strong>{option.label}</strong>
-                  <span>{option.description}</span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
+        <TriggerPicker
+          platform={bootstrap.platform}
+          value={bootstrap.settings.triggerMode}
+          onChange={(mode) => void onAction('settings', () => window.openWhisp.updateSettings({ triggerMode: mode }))}
+          hint={
+            bootstrap.platform === 'linux'
+              ? 'Recommended: Ctrl+Shift+Space or Alt+Space. Super/Alt double-tap needs input-group access.'
+              : 'Choose how you start and stop dictation.'
+          }
+        />
       </div>
 
       <div className="card">
@@ -747,29 +1115,12 @@ function PreferencesPage({ bootstrap, onAction }: { bootstrap: BootstrapState; o
       <div className="card">
         <div className="card-head">
           <h3>Permissions</h3>
-          <button className="btn btn-link" onClick={() => void onAction('refresh', () => window.openWhisp.bootstrap())}>Refresh</button>
+          <RefreshButton
+            busy={refreshing}
+            onClick={() => onAction('refresh-permissions', () => window.openWhisp.bootstrap())}
+          />
         </div>
-        <div className="perm-grid">
-          <div className="perm-row">
-            <span className="perm-name">Microphone</span>
-            <span className={`perm-status${micOk ? ' perm-ok' : ' perm-missing'}`}>{micOk ? 'Granted' : 'Not granted'}</span>
-            {!micOk && <button className="btn btn-sm btn-primary" onClick={() => void onAction('mic', () => window.openWhisp.requestMicrophoneAccess())}>Allow</button>}
-          </div>
-          <div className="perm-row">
-            <span className="perm-name">Accessibility</span>
-            <span className={`perm-status${p.accessibility ? ' perm-ok' : ' perm-missing'}`}>{p.accessibility ? 'Granted' : 'Not granted'}</span>
-          </div>
-          <div className="perm-row">
-            <span className="perm-name">Input Monitoring</span>
-            <span className={`perm-status${p.inputMonitoring ? ' perm-ok' : ' perm-missing'}`}>{p.inputMonitoring ? 'Granted' : 'Not granted'}</span>
-          </div>
-          <div className="perm-row">
-            <span className="perm-name">Paste Events</span>
-            <span className={`perm-status${p.postEvents ? ' perm-ok' : ' perm-missing'}`}>{p.postEvents ? 'Granted' : 'Not granted'}</span>
-          </div>
-          {!sysOk && <button className="btn btn-sm btn-secondary" style={{ marginTop: 8 }} onClick={() => void onAction('system', () => window.openWhisp.requestSystemAccess())}>Grant Permissions</button>}
-          <button className="btn btn-link btn-muted" style={{ marginTop: 8 }} onClick={() => void window.openWhisp.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy')}>Manage in System Settings</button>
-        </div>
+        <PermissionsGrid bootstrap={bootstrap} busyAction={busyAction} onAction={onAction} />
       </div>
 
       <div className="card">
@@ -805,10 +1156,12 @@ function MicrophoneCard({
   const [devices, setDevices] = useState<InputDevice[]>([]);
   const [activeLabel, setActiveLabel] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   const selectedId = bootstrap.settings.microphoneDeviceId;
 
   const refresh = async (): Promise<void> => {
+    setRefreshing(true);
     try {
       const all = await navigator.mediaDevices.enumerateDevices();
       const inputs: InputDevice[] = all
@@ -834,6 +1187,8 @@ function MicrophoneCard({
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not list microphones.');
+    } finally {
+      setRefreshing(false);
     }
   };
 
@@ -869,13 +1224,7 @@ function MicrophoneCard({
     <div className="card">
       <div className="card-head">
         <h3>Microphone</h3>
-        <button
-          className="btn btn-link"
-          onClick={() => void refresh()}
-          disabled={!micOk}
-        >
-          Refresh
-        </button>
+        <RefreshButton busy={refreshing} disabled={!micOk} onClick={refresh} />
       </div>
 
       <div className="toggle-row">
@@ -1353,19 +1702,14 @@ function HistoryPage({ status }: { status: AppStatus }) {
    Overlay Bar
    ──────────────────────────────────────────────── */
 
-function OverlayBar({ status, audioLevel, triggerMode }: { status: AppStatus; audioLevel: number; triggerMode: TriggerMode }) {
+function OverlayBar({ status, audioLevel, triggerMode, platform }: { status: AppStatus; audioLevel: number; triggerMode: TriggerMode; platform: AppPlatform }) {
   const isIdle = status.phase === 'idle';
   const isListening = status.phase === 'listening';
   const isProcessing = status.phase === 'transcribing' || status.phase === 'rewriting' || status.phase === 'pasting';
   const isDone = status.phase === 'done';
   const isActive = !isIdle;
   const showProgress = isProcessing || isDone;
-  const idleHint =
-    triggerMode === 'fn'
-      ? 'Hold Fn to dictate'
-      : triggerMode === 'right-cmd-single'
-        ? 'Tap right ⌘ to dictate'
-        : 'Double-tap right ⌘ to dictate';
+  const idleHint = getOverlayIdleHint(triggerMode, platform);
 
   return (
     <div className="overlay-shell">

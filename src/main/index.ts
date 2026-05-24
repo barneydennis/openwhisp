@@ -1,24 +1,24 @@
 import { app, BrowserWindow, Menu, Tray, nativeImage } from 'electron';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-import { getInitialStatus } from './dictation';
-import { registerIpcHandlers } from './ipc';
-import { applyLaunchAtLogin } from './login-item';
+import { getInitialStatus } from './pipeline/dictation';
 import {
-  ensureNativeHelper,
-  isFnListenerRunning,
-  startFnListener,
-  stopFnListener,
-  waitForFnListenerToStop,
-} from './native-helper';
-import { getPermissionState } from './permissions';
-import { loadSettings } from './settings';
-import { ensureStorage } from './storage';
+  ensureHotkeyListener as registerHotkeyListener,
+  stopHotkeyListener,
+  waitForHotkeyListenerToStop,
+} from './native/hotkeys';
+import { registerIpcHandlers } from './ipc';
+import { applyLaunchAtLogin } from './system/login-item';
+import { ensureNativeHelper } from './native/helper';
+import { getPermissionState } from './native/permissions';
+import { getAppPlatform, isMac, isLinux } from './platform';
+import { usesElectronGlobalShortcut } from '../shared/triggers';
+import { loadSettings } from './settings/settings';
+import { ensureStorage } from './settings/storage';
+import { getProjectRoot } from './paths';
 import { createMainWindow, createOverlayWindow, positionOverlayWindow } from './windows';
 import type { AppSettings, AppStatus } from '../shared/types';
 
-const projectRoot = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
+const projectRoot = getProjectRoot();
 
 let mainWindow: BrowserWindow | null = null;
 let overlayWindow: BrowserWindow | null = null;
@@ -34,7 +34,7 @@ function shutdown(): void {
   }
 
   isQuitting = true;
-  stopFnListener();
+  stopHotkeyListener();
 }
 
 function broadcast(channel: string, payload: unknown): void {
@@ -128,21 +128,18 @@ function attachWindowDiagnostics(window: BrowserWindow, label: string): void {
 }
 
 async function ensureHotkeyListener(): Promise<void> {
-  if (!helperReady || isFnListenerRunning()) {
+  const permissions = await getPermissionState(settings.triggerMode);
+  const ready =
+    isLinux() && usesElectronGlobalShortcut(settings.triggerMode)
+      ? true
+      : permissions.accessibility && permissions.inputMonitoring && permissions.postEvents;
+
+  if (!ready) {
     return;
   }
 
-  const permissions = await getPermissionState();
-  if (
-    !permissions.accessibility ||
-    !permissions.inputMonitoring ||
-    !permissions.postEvents
-  ) {
-    return;
-  }
-
-  await startFnListener(
-    settings.triggerMode,
+  await registerHotkeyListener(
+    settings,
     (event) => {
       broadcast('hotkey:event', event);
 
@@ -161,7 +158,7 @@ async function ensureHotkeyListener(): Promise<void> {
 }
 
 async function restartHotkeyListener(): Promise<void> {
-  await waitForFnListenerToStop();
+  await waitForHotkeyListenerToStop();
   await ensureHotkeyListener();
 }
 
@@ -203,6 +200,7 @@ async function bootstrap(): Promise<void> {
     getStatus: () => status,
     setStatus,
     getHelperReady: () => helperReady,
+    getPlatform: () => getAppPlatform(),
     showMainWindow,
     hideMainWindow,
     ensureHotkeyListener,
@@ -228,7 +226,9 @@ function getTrayIconPath(): string {
 
 function createTray(): void {
   const icon = nativeImage.createFromPath(getTrayIconPath());
-  icon.setTemplateImage(true);
+  if (isMac()) {
+    icon.setTemplateImage(true);
+  }
   tray = new Tray(icon);
   tray.setToolTip('Openwhisp');
 
@@ -273,5 +273,5 @@ process.on('SIGTERM', () => {
 });
 
 process.on('exit', () => {
-  stopFnListener();
+  stopHotkeyListener();
 });

@@ -1,0 +1,6 @@
+[install]
+peer = true
+optional = true
+
+[run]
+bun = true

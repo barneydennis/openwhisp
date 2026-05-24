@@ -1,7 +1,10 @@
 node_modules
+package-lock.json
+bun.lockb
 dist
 release
 build/native/openwhisp-helper
+build/native/openwhisp-helper.py
 *.log
 .env
 .env.*
