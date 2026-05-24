@@ -747,6 +747,55 @@ button { cursor: pointer; }
   line-height: 1.5;
 }
 
+.trigger-accordion {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.trigger-accordion-toggle {
+  position: relative;
+  padding-right: 44px;
+}
+
+.trigger-accordion-toggle .setup-accordion-chevron {
+  position: absolute;
+  top: 50%;
+  right: 14px;
+  transform: translateY(-50%);
+}
+
+.trigger-accordion-collapse {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2, rgba(0, 0, 0, 0.02));
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.trigger-accordion-collapse:hover {
+  background: var(--surface-3, rgba(0, 0, 0, 0.04));
+}
+
+.trigger-accordion-collapse-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2, var(--text-3));
+}
+
+.trigger-accordion-options {
+  margin-top: 0;
+}
+
 /* ── Toggle Rows ────────────────────────────── */
 
 .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; }
@@ -846,6 +895,36 @@ button { cursor: pointer; }
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   word-break: break-all;
+}
+
+.linux-setup-command-row {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.linux-setup-command-row:first-of-type {
+  margin-top: 0;
+}
+
+.linux-setup-step-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.linux-setup-tip {
+  margin: 12px 0 0;
+  font-size: 11px;
+  color: var(--text-3);
+  line-height: 1.5;
+}
+
+.linux-setup-tip kbd,
+.linux-setup-tip code {
+  font-size: 10px;
 }
 
 .linux-setup-status {

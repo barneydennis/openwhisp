@@ -40,6 +40,7 @@ const api = {
   hideMainWindow: () => ipcRenderer.invoke('system:hideMainWindow'),
   openExternal: (targetUrl: string) => ipcRenderer.invoke('system:openExternal', targetUrl),
   revealStorage: () => ipcRenderer.invoke('system:revealStorage'),
+  copyText: (text: string) => ipcRenderer.invoke('system:copyText', text),
   listMetrics: () => ipcRenderer.invoke('metrics:list') as Promise<PipelineMetrics[]>,
   listHistory: () => ipcRenderer.invoke('history:list') as Promise<SessionHistoryRecord[]>,
   onStatus: (listener: (status: AppStatus) => void) => {

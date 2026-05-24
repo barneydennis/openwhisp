@@ -207,8 +207,14 @@ export async function processDictationAudio({
 
     if (!pasted && isLinux()) {
       const linuxSetup = await fetchLinuxSetupState();
-      const installHint = linuxSetup?.installPasteCommand ?? 'sudo pacman -S wtype';
-      errorMessage = `Auto-paste failed. Text is on the clipboard — press Ctrl+V manually, or install a paste tool (${installHint}).`;
+      const installSteps = linuxSetup?.installPasteSteps?.length
+        ? linuxSetup.installPasteSteps
+        : [linuxSetup?.installPasteCommand ?? 'sudo pacman -S ydotool'];
+      const installHint = installSteps.join(' · ');
+      const pasteIssue = linuxSetup?.pasteIssue;
+      errorMessage = pasteIssue
+        ? `${pasteIssue} Text is on the clipboard — press Ctrl+V manually, or run: ${installHint}`
+        : `Auto-paste failed. Text is on the clipboard — press Ctrl+V manually, or install a paste tool (${installHint}).`;
     }
   }
 

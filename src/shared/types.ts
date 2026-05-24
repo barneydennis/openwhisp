@@ -80,7 +80,9 @@ export interface LinuxSetupState {
   inputGroupMember: boolean;
   desktopEnvironment: 'kde' | 'gnome' | 'other';
   installPasteCommand: string;
+  installPasteSteps?: string[];
   inputGroupCommand: string;
+  pasteIssue?: string;
 }
 
 export interface BootstrapState {

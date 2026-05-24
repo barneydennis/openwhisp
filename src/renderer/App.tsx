@@ -109,10 +109,15 @@ function CopyCommandButton({ label, text }: { label: string; text: string }) {
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(text);
+      await window.openWhisp.copyText(text);
       setCopied(true);
     } catch {
-      setCopied(false);
+      try {
+        await navigator.clipboard.writeText(text);
+        setCopied(true);
+      } catch {
+        setCopied(false);
+      }
     }
   };
 
@@ -176,14 +181,29 @@ function LinuxPasteHelpContent({
 }: {
   setup: NonNullable<BootstrapState['linuxSetup']>;
 }) {
+  const steps = setup.installPasteSteps?.length ? setup.installPasteSteps : [setup.installPasteCommand];
+
   return (
     <div className="linux-setup-step">
+      {setup.pasteIssue ? <p>{setup.pasteIssue}</p> : null}
       <p>
-        Install a small tool to send Ctrl+V to other apps on{' '}
-        {setup.sessionType === 'wayland' ? 'Wayland' : 'Linux'}, then click Refresh.
+        Run {steps.length > 1 ? 'these commands one at a time' : 'this command'} in your terminal,
+        then click Refresh.
       </p>
-      <code className="linux-setup-command">{setup.installPasteCommand}</code>
-      <CopyCommandButton label="Copy install command" text={setup.installPasteCommand} />
+      {steps.map((command, index) => (
+        <div className="linux-setup-command-row" key={command}>
+          {steps.length > 1 ? <span className="linux-setup-step-label">Step {index + 1}</span> : null}
+          <code className="linux-setup-command">{command}</code>
+          <CopyCommandButton
+            label={steps.length > 1 ? `Copy step ${index + 1}` : 'Copy install command'}
+            text={command}
+          />
+        </div>
+      ))}
+      <p className="linux-setup-tip">
+        In Konsole or Kitty, paste with <kbd>Ctrl+Shift+V</kbd> if regular paste adds strange{' '}
+        <code>^[[200~</code> characters.
+      </p>
     </div>
   );
 }
@@ -1041,32 +1061,74 @@ function TriggerPicker({
   onChange: (mode: TriggerMode) => void;
   hint?: string;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const options = getTriggerOptions(platform);
+  const selected = options.find((option) => option.value === value) ?? options[0];
+
+  const handleSelect = (mode: TriggerMode) => {
+    onChange(mode);
+    setExpanded(false);
+  };
 
   return (
     <>
-      {hint && <p className="card-hint">{hint}</p>}
-      <div className="trigger-options">
-        {options.map((option: TriggerOption) => {
-          const active = value === option.value;
-          return (
+      {hint ? <p className="card-hint">{hint}</p> : null}
+      <div className="trigger-accordion">
+        {!expanded ? (
+          <button
+            type="button"
+            className="trigger-option trigger-option-active trigger-accordion-toggle"
+            onClick={() => setExpanded(true)}
+            aria-expanded={false}
+          >
+            <div className="trigger-option-radio" aria-hidden="true">
+              <span className="trigger-option-dot trigger-option-dot-on" />
+            </div>
+            <div className="trigger-option-info">
+              <strong>{selected.label}</strong>
+              <span>{selected.description}</span>
+            </div>
+            <span className="setup-accordion-chevron" aria-hidden="true">
+              +
+            </span>
+          </button>
+        ) : (
+          <>
             <button
-              key={option.value}
               type="button"
-              className={`trigger-option${active ? ' trigger-option-active' : ''}`}
-              onClick={() => onChange(option.value)}
-              aria-pressed={active}
+              className="trigger-accordion-collapse"
+              onClick={() => setExpanded(false)}
+              aria-expanded={true}
             >
-              <div className="trigger-option-radio" aria-hidden="true">
-                <span className={`trigger-option-dot${active ? ' trigger-option-dot-on' : ''}`} />
-              </div>
-              <div className="trigger-option-info">
-                <strong>{option.label}</strong>
-                <span>{option.description}</span>
-              </div>
+              <span className="trigger-accordion-collapse-label">Choose trigger</span>
+              <span className="setup-accordion-chevron" aria-hidden="true">
+                −
+              </span>
             </button>
-          );
-        })}
+            <div className="trigger-options trigger-accordion-options">
+              {options.map((option: TriggerOption) => {
+                const active = value === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    className={`trigger-option${active ? ' trigger-option-active' : ''}`}
+                    onClick={() => handleSelect(option.value)}
+                    aria-pressed={active}
+                  >
+                    <div className="trigger-option-radio" aria-hidden="true">
+                      <span className={`trigger-option-dot${active ? ' trigger-option-dot-on' : ''}`} />
+                    </div>
+                    <div className="trigger-option-info">
+                      <strong>{option.label}</strong>
+                      <span>{option.description}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
       </div>
     </>
   );

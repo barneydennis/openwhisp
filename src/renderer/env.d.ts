@@ -35,6 +35,7 @@ declare global {
       hideMainWindow: () => Promise<void>;
       openExternal: (targetUrl: string) => Promise<void>;
       revealStorage: () => Promise<void>;
+      copyText: (text: string) => Promise<void>;
       listMetrics: () => Promise<PipelineMetrics[]>;
       listHistory: () => Promise<SessionHistoryRecord[]>;
       onStatus: (listener: (status: AppStatus) => void) => () => void;

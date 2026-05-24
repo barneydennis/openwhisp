@@ -1,4 +1,4 @@
-import { ipcMain, shell } from 'electron';
+import { clipboard, ipcMain, shell } from 'electron';
 
 import type {
   AppPlatform,
@@ -217,6 +217,15 @@ export function registerIpcHandlers(dependencies: IpcDependencies): void {
 
   ipcMain.handle('system:revealStorage', async () => {
     await shell.openPath(dependencies.getSettings().storageDirectory);
+  });
+
+  ipcMain.handle('system:copyText', (_event, text: string) => {
+    clipboard.writeText(
+      text
+        .replace(/\u001b\[[0-9;]*~/g, '')
+        .replace(/\r\n/g, '\n')
+        .trim(),
+    );
   });
 
   ipcMain.handle('metrics:list', async () => {

@@ -67,7 +67,9 @@ class SetupState:
     inputGroupMember: bool
     desktopEnvironment: str
     installPasteCommand: str
+    installPasteSteps: list[str]
     inputGroupCommand: str
+    pasteIssue: Optional[str] = None
 
 
 def emit_json(value: Any) -> None:
@@ -211,32 +213,136 @@ def detect_desktop_environment() -> str:
     return "other"
 
 
+def session_type() -> str:
+    return os.environ.get("XDG_SESSION_TYPE", "unknown").lower() or "unknown"
+
+
+def wtype_supported_on_session() -> bool:
+    """KWin on Wayland does not implement wtype's virtual keyboard protocol."""
+    if session_type() != "wayland":
+        return True
+    return detect_desktop_environment() != "kde"
+
+
+def ydotool_socket_path() -> Optional[str]:
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime:
+        candidate = os.path.join(runtime, ".ydotool_socket")
+        if os.path.exists(candidate):
+            return candidate
+
+    candidate = f"/run/user/{os.getuid()}/.ydotool_socket"
+    if os.path.exists(candidate):
+        return candidate
+    return None
+
+
+def ydotool_ready() -> bool:
+    return tool_is_usable("ydotool") and ydotool_socket_path() is not None
+
+
+def read_clipboard_text() -> Optional[str]:
+    if shutil.which("wl-paste"):
+        result = run_command(["wl-paste", "--no-newline"])
+        if result.returncode == 0:
+            return result.stdout
+
+    if shutil.which("xclip"):
+        result = run_command(["xclip", "-selection", "clipboard", "-o"])
+        if result.returncode == 0:
+            return result.stdout
+
+    return None
+
+
 def detect_paste_tool() -> str:
-    for tool in ("wtype", "ydotool", "xdotool"):
-        if tool_is_usable(tool):
-            return tool
+    current_session = session_type()
+    desktop = detect_desktop_environment()
+
+    if current_session == "wayland" and desktop == "kde":
+        return "ydotool" if ydotool_ready() else "none"
+
+    if current_session == "wayland":
+        if ydotool_ready():
+            return "ydotool"
+        if tool_is_usable("wtype") and wtype_supported_on_session():
+            return "wtype"
+        return "none"
+
+    if tool_is_usable("xdotool"):
+        return "xdotool"
+    if ydotool_ready():
+        return "ydotool"
+    if tool_is_usable("wtype"):
+        return "wtype"
     return "none"
 
 
+def describe_paste_issue() -> Optional[str]:
+    current_session = session_type()
+    desktop = detect_desktop_environment()
+    tool = detect_paste_tool()
+
+    if tool != "none":
+        return None
+
+    if current_session == "wayland" and desktop == "kde":
+        if tool_is_usable("wtype"):
+            return (
+                "wtype is installed but KDE Wayland does not support its virtual keyboard "
+                "protocol. Install ydotool and start the ydotool user service."
+            )
+        if tool_is_usable("ydotool") and not ydotool_ready():
+            return "ydotool is installed but the ydotool user service is not running."
+        return "KDE Wayland needs ydotool for auto-paste."
+
+    if current_session == "wayland" and tool_is_usable("wtype") and not wtype_supported_on_session():
+        return "wtype is not supported by this Wayland compositor."
+
+    if current_session == "wayland":
+        return "Install ydotool or wtype for Wayland auto-paste."
+
+    return "Install xdotool for X11 auto-paste."
+
+
+YDOTOOL_SERVICE_COMMAND = "systemctl enable --now --user ydotool.service"
+
+
+def recommended_install_steps() -> list[str]:
+    current_session = session_type()
+    desktop = detect_desktop_environment()
+
+    if current_session == "wayland" and desktop == "kde":
+        return ["sudo pacman -S ydotool", YDOTOOL_SERVICE_COMMAND]
+
+    if current_session == "wayland":
+        if ydotool_ready() or not tool_is_usable("ydotool"):
+            return ["sudo pacman -S ydotool", YDOTOOL_SERVICE_COMMAND]
+        return ["sudo pacman -S wtype"]
+
+    return ["sudo pacman -S xdotool"]
+
+
+def recommended_install_command() -> str:
+    steps = recommended_install_steps()
+    return steps[0] if steps else "sudo pacman -S ydotool"
+
+
 def build_setup_state() -> SetupState:
-    session_type = os.environ.get("XDG_SESSION_TYPE", "unknown").lower() or "unknown"
+    current_session = session_type()
     paste_tool = detect_paste_tool()
-    if session_type == "wayland":
-        install_paste_command = "sudo pacman -S wtype"
-    elif session_type == "x11":
-        install_paste_command = "sudo pacman -S xdotool"
-    else:
-        install_paste_command = "sudo pacman -S wtype"
 
     return SetupState(
-        sessionType=session_type,
+        sessionType=current_session,
         pasteTool=paste_tool,
         atspiEnabled=atspi_enabled(),
         inputDeviceAccess=can_read_input_devices(),
         inputGroupMember=is_input_group_member(),
         desktopEnvironment=detect_desktop_environment(),
-        installPasteCommand=install_paste_command,
+        installPasteCommand=recommended_install_command(),
+        installPasteSteps=recommended_install_steps(),
         inputGroupCommand="sudo usermod -aG input $USER",
+        pasteIssue=describe_paste_issue(),
     )
 
 
@@ -423,21 +529,93 @@ def activate_target_window(app_name: Optional[str]) -> bool:
     return False
 
 
-def paste_with_tool() -> bool:
-    session_type = os.environ.get("XDG_SESSION_TYPE", "").lower()
-
-    if session_type == "wayland":
-        if shutil.which("wtype"):
-            return run_command(["wtype", "-M", "ctrl", "-P", "v"]).returncode == 0
-        if shutil.which("ydotool"):
-            return run_command(["ydotool", "key", "29:1", "47:1", "47:0", "29:0"]).returncode == 0
+def paste_with_ydotool() -> bool:
+    if not ydotool_ready():
         return False
+    return run_command(["ydotool", "key", "29:1", "47:1", "47:0", "29:0"]).returncode == 0
+
+
+def paste_with_wtype() -> bool:
+    if not tool_is_usable("wtype") or not wtype_supported_on_session():
+        return False
+
+    result = run_command(["wtype", "-M", "ctrl", "-P", "v"])
+    if result.returncode != 0:
+        return False
+    stderr = (result.stderr or "").lower()
+    return "virtual keyboard" not in stderr and "compositor does not support" not in stderr
+
+
+def paste_with_tool() -> bool:
+    current_session = session_type()
+    desktop = detect_desktop_environment()
+
+    if current_session == "wayland" and desktop == "kde":
+        return paste_with_ydotool()
+
+    if current_session == "wayland":
+        if paste_with_ydotool():
+            return True
+        return paste_with_wtype()
 
     if shutil.which("xdotool"):
         return run_command(["xdotool", "key", "ctrl+v"]).returncode == 0
-    if shutil.which("wtype"):
-        return run_command(["wtype", "-M", "ctrl", "-P", "v"]).returncode == 0
-    return False
+    if paste_with_ydotool():
+        return True
+    return paste_with_wtype()
+
+
+def get_caret_offset(focus_path: str) -> Optional[int]:
+    result = atspi_busctl(
+        [
+            "call",
+            "org.a11y.atspi.Registry",
+            focus_path,
+            "org.a11y.atspi.Text",
+            "GetCaretOffset",
+        ]
+    )
+    if result.returncode != 0:
+        return None
+
+    parsed = parse_busctl_variant(result.stdout)
+    return parsed if isinstance(parsed, int) else None
+
+
+def insert_text_at_spi(focus_path: str, text: str) -> bool:
+    if not text or not atspi_enabled():
+        return False
+
+    caret = get_caret_offset(focus_path)
+    if caret is None:
+        caret = 0
+
+    escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+    result = atspi_busctl(
+        [
+            "call",
+            "org.a11y.atspi.Registry",
+            focus_path,
+            "org.a11y.atspi.Text",
+            "InsertText",
+            "iis",
+            str(caret),
+            str(caret),
+            escaped,
+        ]
+    )
+    return result.returncode == 0
+
+
+def paste_via_atspi_insert(atspi_focus_path: Optional[str]) -> bool:
+    if not atspi_focus_path or not atspi_enabled():
+        return False
+
+    text = read_clipboard_text()
+    if not text:
+        return False
+
+    return insert_text_at_spi(atspi_focus_path, text)
 
 
 def paste_with_atspi() -> bool:
@@ -476,9 +654,37 @@ def paste_clipboard_contents(
 
     if paste_with_tool():
         return True
+
+    if paste_via_atspi_insert(atspi_focus_path):
+        return True
+
     if atspi_enabled():
         return paste_with_atspi()
     return False
+
+
+def diagnose_paste() -> dict[str, Any]:
+    wtype_result = None
+    if tool_is_usable("wtype"):
+        wtype_result = run_command(["wtype", "-M", "ctrl", "-P", "v"])
+
+    return {
+        "sessionType": session_type(),
+        "desktopEnvironment": detect_desktop_environment(),
+        "pasteTool": detect_paste_tool(),
+        "pasteIssue": describe_paste_issue(),
+        "installPasteCommand": recommended_install_command(),
+        "installPasteSteps": recommended_install_steps(),
+        "atspiEnabled": atspi_enabled(),
+        "wtypeInstalled": tool_is_usable("wtype"),
+        "wtypeSupported": wtype_supported_on_session(),
+        "wtypeExitCode": None if wtype_result is None else wtype_result.returncode,
+        "wtypeStderr": None if wtype_result is None else (wtype_result.stderr or "").strip() or None,
+        "ydotoolInstalled": tool_is_usable("ydotool"),
+        "ydotoolReady": ydotool_ready(),
+        "ydotoolSocket": ydotool_socket_path(),
+        "clipboardReadable": read_clipboard_text() is not None,
+    }
 
 
 def open_input_devices() -> list[int]:
@@ -658,6 +864,10 @@ def main() -> int:
 
     if command == "setup":
         emit_json(asdict(build_setup_state()))
+        return 0
+
+    if command == "paste-diagnose":
+        emit_json(diagnose_paste())
         return 0
 
     emit_json({"type": "error", "message": "Unknown helper command."})
